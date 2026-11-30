@@ -147,31 +147,6 @@ Drag the divider left and right to compare **Original** and **Upscaled**. Scroll
 ### 6. Remove the background (optional)
 Click **Remove background** under the image. The app cuts out the subject and shows it on a checkerboard, which means transparent. Switch **Background: Keep / Removed** to compare, and Download saves whichever one is showing.
 
-### Your history
-Every result appears in **History** on the right. Click one to reopen it next to its original. Hover over one and click the bin icon to delete it for good; you'll be asked first.
-
-### Handy shortcuts
-
-| Key | Action |
-|---|---|
-| Scroll | Zoom in and out |
-| Drag | Move around when zoomed in |
-| **L** | Magnifier on or off (Alt + scroll changes its strength) |
-| **F** | Fit the whole image on screen |
-| **Esc** | Cancel the upscale, or close the magnifier or a window |
-
-The app remembers your last scale, creativity, and whether History was open.
-
----
-
-## ⚙️ Default: super quality
-
-Every upscale uses the highest-quality settings:
-
-- Full-size Kandinsky ImageSR 2.0 model (BF16)
-- Reference-quality decoding
-- One tile at a time, 25% tile overlap
-
 ---
 
 ## 🧪 Tested PC
