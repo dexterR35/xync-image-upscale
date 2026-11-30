@@ -1,0 +1,200 @@
+<#
+  Xync-image-upscale first-time installer.
+
+  Sets up everything Xync-image-upscale needs, skipping anything already present:
+    1. ComfyUI Portable (NVIDIA)         -> ..\ComfyUI_windows_portable_nvidia\ComfyUI_windows_portable
+    2. Kandinsky ImageSR 2.0 node pack   -> ComfyUI\custom_nodes\ComfyUI-Kandinsky-ImageSR2
+    3. Models (SHA-256 verified):
+         kandinsky-imagesr-2.0-bf16.safetensors  (7.96 GB, full quality)  -> models\diffusion_models
+         ae.safetensors                          (0.34 GB, FLUX.1 VAE)    -> models\vae
+         kandinsky-imagesr-2.0-int8-convrot      (4.03 GB, optional, for 12 GB GPUs)
+
+  Usage (from Install.bat or PowerShell):
+    install.ps1                 Normal install. Asks about the optional INT8 model on GPUs under 14 GB.
+    install.ps1 -IncludeInt8    Also download the INT8 model without asking.
+    install.ps1 -SkipInt8       Never download the INT8 model.
+    install.ps1 -Verify         Also re-check SHA-256 of models that are already present.
+    install.ps1 -ComfyDir PATH  Use a different ComfyUI Portable folder (same as UPSCALE_COMFY_DIR).
+#>
+param(
+    [string]$ComfyDir = $env:UPSCALE_COMFY_DIR,
+    [switch]$IncludeInt8,
+    [switch]$SkipInt8,
+    [switch]$Verify
+)
+
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is very slow with the progress bar on PS 5.1
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$Root = $PSScriptRoot
+if (-not $ComfyDir) { $ComfyDir = Join-Path $Root "..\ComfyUI_windows_portable_nvidia\ComfyUI_windows_portable" }
+$ComfyDir = [IO.Path]::GetFullPath($ComfyDir)
+$Downloads = Join-Path $Root ".install"
+$Python = Join-Path $ComfyDir "python_embeded\python.exe"
+$NodeDir = Join-Path $ComfyDir "ComfyUI\custom_nodes\ComfyUI-Kandinsky-ImageSR2"
+
+$ComfyUrl = "https://github.com/comfyanonymous/ComfyUI/releases/latest/download/ComfyUI_windows_portable_nvidia.7z"
+$NodeUrl = "https://github.com/NidAll/ComfyUI-Kandinsky-ImageSR2/archive/refs/heads/main.zip"
+$SevenZipUrl = "https://www.7-zip.org/a/7zr.exe"
+
+$Models = @(
+    @{ Name = "kandinsky-imagesr-2.0-bf16.safetensors"; Folder = "diffusion_models"; Size = 7959813424; Optional = $false
+       Sha = "ec462e8879e464bf53e69414ea883907a5b8a143f8e979dbe63316720fdfc717"
+       Url = "https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI/resolve/main/kandinsky-imagesr-2.0-bf16.safetensors" },
+    @{ Name = "ae.safetensors"; Folder = "vae"; Size = 335304388; Optional = $false
+       Sha = "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"
+       Url = "https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/main/split_files/vae/ae.safetensors" },
+    @{ Name = "birefnet.safetensors"; Folder = "background_removal"; Size = 444473596; Optional = $false
+       Sha = "9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154"
+       Url = "https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors" },
+    @{ Name = "kandinsky-imagesr-2.0-int8-convrot.safetensors"; Folder = "diffusion_models"; Size = 4032334688; Optional = $true
+       Sha = "fcc47f8ec15c32a1241acb5254b8a473b4ce4b7c59e4a1d9c5e6b383178e4b49"
+       Url = "https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI/resolve/main/kandinsky-imagesr-2.0-int8-convrot.safetensors" }
+)
+
+function Step($text) { Write-Host ""; Write-Host "== $text" -ForegroundColor Magenta }
+function Ok($text) { Write-Host "   [ok] $text" -ForegroundColor Green }
+function Info($text) { Write-Host "   $text" }
+function Warn($text) { Write-Host "   [!] $text" -ForegroundColor Yellow }
+function Fail($text) { Write-Host ""; Write-Host "   [x] $text" -ForegroundColor Red; exit 1 }
+function GB($bytes) { "{0:N2} GB" -f ($bytes / 1GB) }
+
+function Get-File($url, $target) {
+    # curl.exe ships with Windows 10 1803+; -C - resumes an interrupted download.
+    $part = "$target.part"
+    New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
+    & curl.exe -L --fail --retry 5 --retry-delay 3 -C - --progress-bar -o $part $url
+    if ($LASTEXITCODE -ne 0) { Fail "Download failed (curl exit $LASTEXITCODE): $url`n       Run the installer again to resume." }
+    Move-Item -Force $part $target
+}
+
+function Test-Hash($path, $sha) {
+    Info "Checking SHA-256 of $(Split-Path $path -Leaf)..."
+    return (Get-FileHash -Algorithm SHA256 $path).Hash.ToLower() -eq $sha
+}
+
+Write-Host "Xync-image-upscale installer" -ForegroundColor Magenta
+Info "ComfyUI folder: $ComfyDir"
+
+# ---------- 1. Checks ----------
+Step "Checking this PC"
+if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) { Fail "curl.exe was not found. Windows 10 1803 or newer is required." }
+
+$vramGB = 0
+$smi = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
+if ($smi) {
+    $gpu = (& nvidia-smi.exe --query-gpu=name,memory.total --format=csv,noheader,nounits | Select-Object -First 1)
+    $name, $mem = $gpu -split ",\s*"
+    $vramGB = [math]::Round([double]$mem / 1024, 1)
+    Ok "GPU: $name ($vramGB GB)"
+    if ($vramGB -lt 12) { Warn "Less than 12 GB of graphics memory. Use the INT8 model or small images." }
+} else {
+    Warn "nvidia-smi not found. An NVIDIA GPU with a current driver is required."
+}
+
+# Work out what still needs downloading so we can check disk space first.
+$needComfy = -not (Test-Path $Python)
+$needNode = -not (Test-Path (Join-Path $NodeDir "__init__.py"))
+$wantInt8 = $IncludeInt8.IsPresent
+if (-not $wantInt8 -and -not $SkipInt8 -and $vramGB -gt 0 -and $vramGB -lt 14) {
+    $answer = Read-Host "   Your GPU has $vramGB GB. Also download the smaller INT8 model (4 GB) as a fallback? [y/N]"
+    $wantInt8 = $answer -match "^(y|yes)$"
+}
+$modelsToGet = @($Models | Where-Object { -not $_.Optional -or $wantInt8 })
+$missing = @($modelsToGet | Where-Object {
+    $file = Join-Path $ComfyDir "ComfyUI\models\$($_.Folder)\$($_.Name)"
+    -not ((Test-Path $file) -and (Get-Item $file).Length -eq $_.Size)
+})
+
+[double]$needed = 0
+foreach ($model in $missing) { $needed += $model.Size }
+if ($needComfy) { $needed += 8GB }   # ~2 GB archive + ~6 GB extracted
+$drive = Get-PSDrive -Name ([IO.Path]::GetPathRoot($ComfyDir).Substring(0, 1))
+$free = $drive.Free
+Info "Needs about $(GB $needed) free; drive $($drive.Name): has $(GB $free)."
+if ($needed -gt 0 -and $free -lt ($needed + 1GB)) {
+    Fail "Not enough disk space on drive $($drive.Name):. Free up at least $(GB ($needed + 1GB - $free)) and run again."
+}
+
+# ---------- 2. ComfyUI Portable ----------
+Step "ComfyUI Portable"
+if (-not $needComfy) {
+    Ok "Already installed."
+} else {
+    $archive = Join-Path $Downloads "ComfyUI_windows_portable_nvidia.7z"
+    if (-not (Test-Path $archive)) {
+        Info "Downloading ComfyUI Portable (about 2 GB)..."
+        Get-File $ComfyUrl $archive
+    }
+    $seven = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $seven) {
+        $seven = Join-Path $Downloads "7zr.exe"
+        if (-not (Test-Path $seven)) { Info "Downloading the 7-Zip extractor from 7-zip.org..."; Get-File $SevenZipUrl $seven }
+    }
+    $parent = Split-Path $ComfyDir
+    New-Item -ItemType Directory -Force $parent | Out-Null
+    Info "Extracting to $parent ..."
+    & $seven x $archive "-o$parent" -y | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "Extraction failed. Delete $archive and run again." }
+    if (-not (Test-Path $Python)) {
+        Fail "ComfyUI was extracted but $Python was not found. The archive layout may have changed."
+    }
+    Remove-Item -Force $archive
+    Ok "Installed."
+}
+
+# ---------- 3. Kandinsky node pack ----------
+Step "Kandinsky ImageSR 2.0 nodes"
+if (-not $needNode) {
+    Ok "Already installed."
+} else {
+    $zip = Join-Path $Downloads "kandinsky-nodes.zip"
+    $unpack = Join-Path $Downloads "kandinsky-nodes"
+    Info "Downloading node pack from GitHub..."
+    Get-File $NodeUrl $zip
+    if (Test-Path $unpack) { Remove-Item -Recurse -Force $unpack }
+    Expand-Archive -Path $zip -DestinationPath $unpack
+    $inner = Get-ChildItem $unpack -Directory | Select-Object -First 1
+    if (-not $inner -or -not (Test-Path (Join-Path $inner.FullName "__init__.py"))) { Fail "Unexpected node pack layout." }
+    New-Item -ItemType Directory -Force (Split-Path $NodeDir) | Out-Null
+    Move-Item $inner.FullName $NodeDir
+    Remove-Item -Recurse -Force $unpack, $zip
+    Ok "Installed."
+}
+
+# comfy-kitchen ships with recent ComfyUI; the node pack needs 0.2.36 or newer.
+$kitchen = & $Python -c "import importlib.metadata as m; print(m.version('comfy-kitchen'))" 2>$null
+if ($LASTEXITCODE -ne 0 -or -not $kitchen -or [version]($kitchen -replace '[^0-9.].*$', '') -lt [version]"0.2.36") {
+    Info "Installing comfy-kitchen 0.2.36 or newer..."
+    & $Python -s -m pip install --no-warn-script-location "comfy-kitchen>=0.2.36"
+    if ($LASTEXITCODE -ne 0) { Fail "Could not install comfy-kitchen." }
+}
+Ok "comfy-kitchen $(& $Python -c "import importlib.metadata as m; print(m.version('comfy-kitchen'))")"
+
+# ---------- 4. Models ----------
+Step "Models"
+foreach ($model in $modelsToGet) {
+    $file = Join-Path $ComfyDir "ComfyUI\models\$($model.Folder)\$($model.Name)"
+    $present = (Test-Path $file) -and (Get-Item $file).Length -eq $model.Size
+    if ($present -and -not $Verify) { Ok "$($model.Name) (already present)"; continue }
+    if ($present -and (Test-Hash $file $model.Sha)) { Ok "$($model.Name) (verified)"; continue }
+    if ($present) { Warn "$($model.Name) is corrupted. Downloading it again."; Remove-Item -Force $file }
+    Info "Downloading $($model.Name) ($(GB $model.Size))..."
+    Get-File $model.Url $file
+    if ((Get-Item $file).Length -ne $model.Size -or -not (Test-Hash $file $model.Sha)) {
+        Remove-Item -Force $file
+        Fail "$($model.Name) failed verification and was deleted. Run the installer again."
+    }
+    Ok "$($model.Name) (downloaded and verified)"
+}
+
+if ((Test-Path $Downloads) -and -not (Get-ChildItem $Downloads -Recurse -File -Force)) {
+    Remove-Item -Recurse -Force $Downloads -ErrorAction SilentlyContinue
+}
+
+Step "Done"
+Ok "Xync-image-upscale is ready. Double-click 'Start Upscale.bat' to launch it."
+if ($ComfyDir -ne [IO.Path]::GetFullPath((Join-Path $Root "..\ComfyUI_windows_portable_nvidia\ComfyUI_windows_portable"))) {
+    Warn "ComfyUI is in a custom folder. Set UPSCALE_COMFY_DIR=$ComfyDir before starting."
+}

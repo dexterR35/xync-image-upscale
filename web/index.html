@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Xync-image-upscale</title>
+  <link rel="stylesheet" href="/assets/style.css?v=8">
+  <script defer src="/assets/components.js?v=8"></script>
+  <script defer src="/assets/studio.js?v=8"></script>
+  <script defer src="/assets/analytics.js?v=8"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></span>
+      <h1>Xync<em>-image-upscale</em></h1>
+    </div>
+    <div class="top-actions">
+      <div class="engine" role="status"><span id="engine-light"></span><span id="engine">Starting engine…</span></div>
+      <button type="button" id="analytics-open" class="btn btn--ghost"><i data-icon="chart"></i>Analytics</button>
+      <span class="server-control">
+        <button type="button" id="server-stop" class="btn btn--ghost btn--icon" title="Stop server" aria-label="Stop server"><i data-icon="power"></i></button>
+      </span>
+      <button type="button" id="history-toggle" class="btn btn--ghost" aria-pressed="true" aria-controls="history">
+        <i data-icon="grid"></i>
+        History
+      </button>
+    </div>
+  </header>
+  <main class="workbench">
+    <form class="settings" id="settings" aria-labelledby="settings-title">
+      <h2 id="settings-title" class="visually-hidden">Settings</h2>
+      <div class="fields">
+        <section class="card">
+          <div class="card-title"><span class="step">1</span>Source</div>
+          <input class="visually-hidden" type="file" id="image-file" accept="image/png,image/jpeg,image/webp">
+          <label class="source-button" for="image-file">
+            <span class="source-thumb" id="source-thumb" aria-hidden="true"><i data-icon="plus"></i></span>
+            <span><strong id="file-name">Choose image</strong><small id="source-detail">PNG, JPEG or WebP</small></span>
+          </label>
+        </section>
+
+        <fieldset class="card">
+          <legend class="card-title"><span class="step">2</span>Scale</legend>
+          <div class="segments">
+            <label><input type="radio" name="factor" value="1"><span><b>1×</b><small>Enhance</small></span></label>
+            <label><input type="radio" name="factor" value="2" checked><span><b>2×</b><small>Upscale</small></span></label>
+            <label><input type="radio" name="factor" value="4"><span><b>4×</b><small>Print</small></span></label>
+          </div>
+          <p id="scale-note" class="hint">Double the image dimensions.</p>
+        </fieldset>
+
+        <section class="card">
+          <div class="card-title"><span class="step">3</span>Creativity</div>
+          <div class="quality-presets" role="group" aria-label="Creativity presets">
+            <button type="button" data-creativity="2"><i aria-hidden="true">◎</i><span>Faithful</span></button>
+            <button type="button" data-creativity="4"><i aria-hidden="true">◐</i><span>Balanced</span></button>
+            <button type="button" data-creativity="6"><i aria-hidden="true">✦</i><span>Texture</span></button>
+          </div>
+          <div id="standard-creativity" class="slider-row">
+            <label for="creativity">Creativity <output for="creativity">4</output></label>
+            <input type="range" id="creativity" min="0" max="8" value="4" step="1">
+          </div>
+          <div id="masked-creativity" class="slider-row" hidden>
+            <label for="creativity-base">Outside mask <output for="creativity-base">6</output></label>
+            <input type="range" id="creativity-base" min="0" max="8" value="6" step="1">
+            <label for="creativity-protect">Inside mask <output for="creativity-protect">2</output></label>
+            <input type="range" id="creativity-protect" min="0" max="8" value="2" step="1">
+          </div>
+        </section>
+
+        <section class="card mask-settings">
+          <label class="switch"><input type="checkbox" id="protect"><span class="track" aria-hidden="true"></span><span>Protect details</span></label>
+          <div id="mask-settings" hidden>
+            <button type="button" id="edit-mask" aria-pressed="false" disabled>Paint mask</button>
+            <p id="mask-note" class="hint">Paint areas such as faces, lettering or logos.</p>
+            <label for="feather" class="row-label">Feather <span>output px</span></label>
+            <input type="number" id="feather" min="0" max="128" step="2" value="24" required>
+          </div>
+        </section>
+
+        <section class="card">
+          <label for="notes" class="row-label">Prompt / notes <span>Optional</span></label>
+          <textarea id="notes" rows="3" maxlength="1000" placeholder="Add a note for this upscale…" aria-describedby="notes-help"></textarea>
+          <p id="notes-help" class="hint">Saved with the PNG metadata.</p>
+        </section>
+
+      </div>
+      <div class="submit">
+        <div class="submit-meta"><span id="target-size">—</span><span id="run-estimate"></span></div>
+        <button class="primary" type="submit" id="run" disabled>Upscale image</button>
+      </div>
+    </form>
+
+    <section class="preview" aria-labelledby="preview-title">
+      <h2 id="preview-title" class="visually-hidden">Preview</h2>
+      <div id="dropzone">
+        <label id="placeholder" for="image-file">
+          <span class="drop-icon" aria-hidden="true"><i data-icon="upload"></i></span>
+          <strong>Drop an image to begin</strong>
+          <small>or click to browse · PNG, JPEG, WebP</small>
+        </label>
+        <div id="stage" hidden>
+          <img id="original" alt="Original image" draggable="false">
+          <img id="result" alt="Upscaled image" draggable="false" hidden>
+          <canvas id="mask-canvas" aria-hidden="true" hidden></canvas>
+          <div id="tile-grid" aria-hidden="true"></div>
+        </div>
+        <div id="divider" aria-hidden="true" hidden><span><i data-icon="arrows"></i></span></div>
+        <div id="compare-labels" aria-hidden="true" hidden><span>Original</span><span>Upscaled</span></div>
+        <div id="loupe" aria-hidden="true" hidden><span id="loupe-label"></span></div>
+
+        <div class="hud hud-top" id="hud-top" hidden>
+          <div class="chips">
+            <span class="chip" id="dimensions">No image selected</span>
+            <p id="status" class="chip status" role="status"></p>
+          </div>
+          <a id="download" class="btn btn--outline" hidden>
+            <i data-icon="download"></i>Download PNG
+          </a>
+        </div>
+
+        <div id="canvas-progress" class="canvas-progress" hidden>
+          <div class="render-card">
+            <div class="ring" aria-hidden="true">
+              <svg viewBox="0 0 100 100"><defs><linearGradient id="ring-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7c4dff"/><stop offset="1" stop-color="#b79bff"/></linearGradient></defs>
+                <circle cx="50" cy="50" r="44" class="ring-bg"/><circle cx="50" cy="50" r="44" class="ring-fg" id="ring-fg"/></svg>
+              <strong id="render-percent">0%</strong>
+            </div>
+            <span id="render-stage" aria-hidden="true"></span>
+            <span id="render-time" class="render-time">0:00</span>
+            <ol class="render-steps" aria-hidden="true">
+              <li data-step="upload">Upload</li><li data-step="queue">Queue</li><li data-step="upscale">Upscale</li><li data-step="finish">Finish</li>
+            </ol>
+            <div class="render-progress-bar" role="progressbar" aria-label="Upscale in progress"></div>
+            <button type="button" id="cancel-run" class="btn cancel-run">
+              <i data-icon="x"></i>Cancel
+            </button>
+          </div>
+        </div>
+
+        <div class="hud hud-bottom" id="zoom-tools" hidden>
+          <div id="mask-tools" class="pill mask-tools" role="group" aria-label="Mask editing" hidden>
+            <button type="button" id="mask-brush" aria-pressed="true">Brush</button>
+            <button type="button" id="mask-eraser" aria-pressed="false">Erase</button>
+            <label for="brush-size">Size</label>
+            <input id="brush-size" type="range" min="1" max="160" value="30" aria-label="Brush size">
+            <button type="button" id="clear-mask">Clear</button>
+            <button type="button" id="finish-mask" class="btn btn--accent">Done</button>
+          </div>
+          <div id="bg-tools" class="pill bg-tools" hidden>
+            <button type="button" id="bg-remove" title="Remove the background with BiRefNet">
+              <i data-icon="scissors"></i>
+              <span>Remove background</span>
+            </button>
+            <div id="bg-toggle" class="bg-toggle" role="group" aria-label="Background" hidden>
+              <span class="bg-label">Background</span>
+              <button type="button" id="bg-keep" aria-pressed="true">Keep</button>
+              <button type="button" id="bg-cut" aria-pressed="false">Removed</button>
+            </div>
+          </div>
+          <div class="pill">
+            <div class="preview-tools" role="group" aria-label="Preview zoom">
+              <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+              <output id="zoom-level" aria-label="Preview magnification">Fit</output>
+              <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+              <span class="sep" aria-hidden="true"></span>
+              <button type="button" id="zoom-fit" aria-label="Fit image to canvas">Fit</button>
+              <button type="button" id="zoom-native" aria-label="Show image at actual pixels">1:1</button>
+              <span class="sep" aria-hidden="true"></span>
+              <button type="button" id="loupe-toggle" aria-pressed="false" aria-label="Magnifier loupe (L)" title="Magnifier loupe (L) · Alt+scroll to change power">
+                <i data-icon="search"></i>
+              </button>
+            </div>
+            <div id="comparison" hidden>
+              <span class="sep" aria-hidden="true"></span>
+              <label for="split">Compare</label>
+              <input id="split" aria-label="Before and after split position" type="range" min="0" max="100" value="50">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <aside id="history" class="history" aria-label="Upscale history">
+      <div class="history-head"><h2>History</h2><button type="button" id="history-refresh" class="btn btn--ghost btn--icon" aria-label="Refresh history" title="Refresh"><i data-icon="refresh"></i></button></div>
+      <div id="history-scroll" class="history-scroll">
+        <ul id="history-list"></ul>
+        <div id="history-sentinel" class="history-sentinel" aria-hidden="true"></div>
+        <p id="history-status" class="history-status" role="status"></p>
+      </div>
+    </aside>
+  </main>
+  <div id="server-stopped" class="server-stopped" role="alert" hidden>
+    <div class="card">
+      <h2>Server stopped</h2>
+      <p>To start it again, double-click <b>Start Server.bat</b> in the upscale folder, then reload this page.</p>
+      <button type="button" class="btn btn--accent" id="server-reload">Reload</button>
+    </div>
+  </div>
+</body>
+</html>

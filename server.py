@@ -1,0 +1,716 @@
+import asyncio
+from functools import lru_cache
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import uuid
+import webbrowser
+
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
+from PIL import Image, PngImagePlugin, UnidentifiedImageError
+
+
+ROOT = Path(__file__).resolve().parent
+COMFY = Path(sys.executable).resolve().parents[1]
+PORT = 8012
+ENGINE_PORT = 8191
+URL = f"http://127.0.0.1:{PORT}"
+UPSTREAM = f"http://127.0.0.1:{ENGINE_PORT}"
+MODEL = "kandinsky-imagesr-2.0-bf16.safetensors"
+VAE = "ae.safetensors"
+LOADER = "KandinskyImageSR2Loader"
+UPSCALE = "KandinskyImageSR2Upscale"
+MASKED = "KandinskyImageSR2MaskedDualUpscale"
+ATTENTION = "ModelAttentionBackend"
+MASK_NAME = re.compile(r"protect_[0-9a-f]{32}\.png")
+MASK_EDGE = 1536
+INPUT = ROOT / "input"
+OUTPUT = ROOT / "output"
+FORMATS = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}
+MAX_UPLOAD = 100 * 1024 * 1024
+ASSET_NAME = re.compile(r"Upscale_\d+_\.png")
+# Background-removed copies are saved beside their upscale as Upscale_00030_cutout_00001_.png.
+CUTOUT_NAME = re.compile(r"Upscale_(\d+)_cutout_\d+_\.png")
+BG_MODEL = "birefnet.safetensors"
+# Local usage analytics: one JSON line per finished job. Never leaves this PC.
+ANALYTICS = ROOT / "analytics.jsonl"
+INPUT_NAME = re.compile(r"[0-9a-f]{32}\.(jpg|png|webp)")
+PAGE_SIZE = 24
+THUMBNAIL_PIXELS = 64_000_000
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; object-src 'none'; "
+                               "base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+STATE = web.AppKey("studio", dict)
+
+
+@web.middleware
+async def local_requests(request, handler):
+    origin = request.headers.get("Origin")
+    if (request.host != f"127.0.0.1:{PORT}" or (origin and origin != URL)
+            or request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}):
+        raise web.HTTPForbidden()
+    return await handler(request)
+
+
+async def secure_response(request, response):
+    response.headers.update(SECURITY_HEADERS)
+    if request.path == "/" or request.path.startswith("/assets/"):
+        # Always revalidate the app's own files so an update never shows a stale page or script.
+        response.headers["Cache-Control"] = "no-cache"
+
+
+async def comfy(request, path, payload=None):
+    session = request.app[STATE]["http"]
+    async with session.request("GET" if payload is None else "POST", UPSTREAM + path, json=payload) as response:
+        data = await response.json()
+        if response.status >= 400:
+            raise web.HTTPBadRequest(text="The local engine rejected the job. See comfy.log.")
+        return data
+
+
+async def engine_options(request):
+    state = request.app[STATE]
+    if "options" not in state:
+        schemas = await asyncio.gather(*(comfy(request, f"/object_info/{node}")
+                                         for node in (LOADER, UPSCALE, MASKED, ATTENTION)))
+        loader, upscale, masked, attention = (
+            schema.get(node, {}).get("input", {}).get("required", {})
+            for schema, node in zip(schemas, (LOADER, UPSCALE, MASKED, ATTENTION))
+        )
+        if not loader or not upscale or not masked:
+            raise web.HTTPServiceUnavailable(text="Upscale setup needs attention. See comfy.log.")
+        state["options"] = {
+            "precision": loader["compute_dtype"][1]["options"],
+            "decode": upscale["vae_decode_mode"][1]["options"],
+            "timestep": upscale["one_step_t_override"][1]["options"],
+            "mask_timestep": masked["one_step_t_override_protect"][1]["options"],
+            "attention": ["default"] + (attention["attention"][1]["options"] if attention else []),
+        }
+    return state["options"]
+
+
+async def status(request):
+    state = request.app[STATE]
+    missing = [name for folder, name in (("diffusion_models", MODEL), ("vae", VAE))
+               if not (COMFY / "ComfyUI" / "models" / folder / name).is_file()]
+    try:
+        # engine_options() also confirms the Kandinsky nodes loaded; its values are only needed by job_settings().
+        stats, _ = await asyncio.gather(comfy(request, "/system_stats"), engine_options(request))
+    except web.HTTPServiceUnavailable as error:
+        return web.json_response({"ready": False, "message": error.text})
+    except (ClientError, TimeoutError):
+        engine = state.get("engine")
+        message = "Engine stopped. See comfy.log." if engine and engine.poll() is not None else "Starting engine…"
+        return web.json_response({"ready": False, "message": message})
+
+    gpu = next((device for device in stats["devices"] if device["type"] == "cuda"), None)
+    if gpu is None:
+        return web.json_response({"ready": False, "message": "Local acceleration unavailable. See comfy.log."})
+    message = "Setup files are missing. See README.md." if missing else "Engine ready"
+    return web.json_response({"ready": not missing, "message": message})
+
+
+async def upload(request):
+    data = await request.read()
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            suffix = FORMATS.get(image.format)
+            if not suffix:
+                raise web.HTTPBadRequest(text="Choose a PNG, JPEG or WebP image.")
+            image.verify()
+    except (UnidentifiedImageError, OSError, SyntaxError, Image.DecompressionBombError):
+        raise web.HTTPBadRequest(text="The uploaded image could not be read.")
+    filename = uuid.uuid4().hex + suffix
+    (INPUT / filename).write_bytes(data)
+    return web.json_response({"image": filename})
+
+
+async def upload_mask(request):
+    if request.content_length is None or request.content_length > 4 * 1024 * 1024:
+        raise web.HTTPBadRequest(text="Protection mask is too large.")
+    data = await request.read()
+    try:
+        with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
+            if image.mode != "RGBA" or max(image.size) > MASK_EDGE:
+                raise web.HTTPBadRequest(text="Invalid protection mask.")
+            channel = image.getchannel("A")
+            if not channel.getbbox():
+                raise web.HTTPBadRequest(text="Paint a protection mask first.")
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        raise web.HTTPBadRequest(text="The protection mask could not be read.")
+    filename = f"protect_{uuid.uuid4().hex}.png"
+    channel.save(INPUT / filename)
+    return web.json_response({"mask": filename})
+
+
+def job_settings(payload, options):
+    def choice(key, default, choices):
+        value = payload.get(key, default)
+        if value not in choices:
+            raise web.HTTPBadRequest(text=f"Invalid {key.replace('_', ' ')}.")
+        return value
+
+    def number(key, default, minimum, maximum, integer=True):
+        value = payload.get(key, default)
+        types = (int,) if integer else (int, float)
+        if type(value) not in types or not minimum <= value <= maximum:
+            raise web.HTTPBadRequest(text=f"Invalid {key.replace('_', ' ')}.")
+        return value
+
+    settings = {
+        "factor": choice("factor", "2", ("1", "2", "4")),
+        "creativity": number("creativity", 4, 0, 8),
+        "overlap": number("overlap", .25, 0, .75, integer=False),
+        "tile_batch_size": number("tile_batch_size", 1, 1, 8),
+        # Best-quality defaults; the UI no longer sends engine settings.
+        "decode": choice("decode", "exact_stock_pixel_blend", options["decode"]),
+        "precision": choice("precision", "bfloat16", options["precision"]),
+        "attention": choice("attention", "default", options["attention"]),
+        "timestep": choice("timestep", "auto", options["timestep"]),
+        "exact_mode": choice("exact_mode", False, (False, True)),
+    }
+    if type(settings["exact_mode"]) is not bool:
+        raise web.HTTPBadRequest(text="Invalid exact mode.")
+    mask = payload.get("mask")
+    if mask is not None:
+        if local_file(INPUT, mask, MASK_NAME) is None:
+            raise web.HTTPBadRequest(text="Protection mask is missing.")
+        settings.update(
+            mask=mask,
+            creativity_protect=number("creativity_protect", 2, 0, 8),
+            feather_px=number("feather_px", 24, 0, 128),
+            mask_timestep=choice("mask_timestep", "auto", options["mask_timestep"]),
+        )
+    return settings
+
+
+def workflow(image, settings):
+    masked = "mask" in settings
+    inputs = {
+        "image": ["1", 0], "model": ["2", 0], "vae": ["3", 0],
+        "upscale_factor": int(settings["factor"]) if masked else settings["factor"],
+        "overlap": settings["overlap"], "tile_batch_size": settings["tile_batch_size"],
+        "vae_decode_mode": settings["decode"],
+    }
+    graph = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": image}},
+        "2": {"class_type": LOADER, "inputs": {
+            "model_name": MODEL, "compute_dtype": settings["precision"],
+            "fast_gelu_fusion": False, "exact_mode": settings["exact_mode"]}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": VAE}},
+        "4": {"class_type": MASKED if masked else UPSCALE, "inputs": inputs},
+        "5": {"class_type": "SaveImage", "inputs": {"images": ["4", 0], "filename_prefix": "Upscale"}},
+    }
+    if masked:
+        graph["6"] = {"class_type": "LoadImageMask", "inputs": {"image": settings["mask"], "channel": "red"}}
+        inputs.update(
+            protect_mask=["6", 0], creativity_base=settings["creativity"],
+            creativity_protect=settings["creativity_protect"], feather_px=settings["feather_px"],
+            one_step_t_override_base=settings["timestep"], one_step_t_override_protect=settings["mask_timestep"],
+        )
+    else:
+        inputs.update(creativity=settings["creativity"], one_step_t_override=settings["timestep"])
+    if settings["attention"] != "default":
+        graph["7"] = {"class_type": ATTENTION, "inputs": {"model": ["2", 0], "attention": settings["attention"]}}
+        inputs["model"] = ["7", 0]
+    return graph
+
+
+def check_mask_aspect(source, mask):
+    try:
+        with Image.open(source) as image, Image.open(mask, formats=["PNG"]) as protected:
+            width, height = image.size
+            if image.getexif().get(274, 1) in (5, 6, 7, 8):
+                width, height = height, width
+            scale = max(protected.size) / max(width, height)
+            if abs(protected.width - width * scale) > 1 or abs(protected.height - height * scale) > 1:
+                raise web.HTTPBadRequest(text="The mask must match the source image shape.")
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        raise web.HTTPBadRequest(text="The source image or mask could not be read.")
+
+
+async def submit(request):
+    if request.content_type != "application/json":
+        raise web.HTTPUnsupportedMediaType(text="Expected JSON settings.")
+    if request.content_length is None or request.content_length > 16384:
+        raise web.HTTPBadRequest(text="Upscale settings are too large.")
+    try:
+        payload = await request.json()
+    except (ValueError, UnicodeError):
+        raise web.HTTPBadRequest(text="Invalid upscale settings.")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Invalid upscale settings.")
+    image = payload.get("image")
+    notes = payload.get("notes", "")
+    source_name = payload.get("source_name", "")
+    if not isinstance(source_name, str) or len(source_name) > 255:
+        raise web.HTTPBadRequest(text="Invalid source name.")
+    source_name = "".join(ch for ch in source_name if ch.isprintable()).strip()
+    source = local_file(INPUT, image, INPUT_NAME)
+    if source is None or not isinstance(notes, str) or len(notes) > 1000:
+        raise web.HTTPBadRequest(text="Invalid input image or notes.")
+    try:
+        settings = job_settings(payload, await engine_options(request))
+        if "mask" in settings:
+            check_mask_aspect(source, INPUT / settings["mask"])
+        graph = workflow(image, settings)
+        result = await comfy(request, "/prompt", {
+            "prompt": graph,
+            "extra_data": {"extra_pnginfo": {"upscale_studio": {"notes": notes.strip(), "source_name": source_name}}},
+        })
+    except (ClientError, TimeoutError):
+        raise web.HTTPServiceUnavailable(text="Could not reach ComfyUI. See comfy.log.")
+    width, height = image_size(source)
+    track_start(request, result["prompt_id"], kind="upscale", factor=settings["factor"],
+                creativity=settings["creativity"], masked="mask" in settings, in_w=width, in_h=height)
+    return web.json_response({"id": result["prompt_id"]})
+
+
+def queue_position(queue, prompt_id):
+    """Number of jobs ahead of prompt_id, or 0 when it is running or no longer queued.
+
+    Queue items are [number, prompt_id, ...]; ComfyUI runs the lowest number first.
+    Only a count is returned, never other people's jobs.
+    """
+    running = queue.get("queue_running", [])
+    if any(item[1] == prompt_id for item in running):
+        return 0
+    pending = queue.get("queue_pending", [])
+    mine = next((item[0] for item in pending if item[1] == prompt_id), None)
+    if mine is None:
+        return 0
+    return len(running) + sum(1 for item in pending if item[0] < mine)
+
+
+async def job(request):
+    prompt_id = request.match_info["id"]
+    if not re.fullmatch(r"[0-9a-f-]{36}", prompt_id):
+        raise web.HTTPNotFound()
+    try:
+        history = await comfy(request, "/history/" + prompt_id)
+    except (ClientError, TimeoutError):
+        raise web.HTTPServiceUnavailable(text="ComfyUI disconnected. See comfy.log.")
+    entry = history.get(prompt_id)
+    if entry is None:
+        try:
+            queue = await comfy(request, "/queue")
+        except (ClientError, TimeoutError):
+            raise web.HTTPServiceUnavailable(text="ComfyUI disconnected. See comfy.log.")
+        ahead = queue_position(queue, prompt_id)
+        if ahead:
+            return web.json_response({"state": "queued", "ahead": ahead})
+        return web.json_response({"state": "running"})
+    details = entry["status"]
+    if any(event == "execution_interrupted" for event, _ in details.get("messages", [])):
+        track_finish(request, prompt_id, "cancelled", entry)
+        return web.json_response({"state": "cancelled", "message": "Upscale cancelled."})
+    if details["status_str"] == "error":
+        error = next((data["exception_message"] for event, data in details["messages"]
+                      if event == "execution_error"), "ComfyUI stopped the upscale.")
+        out_of_memory = re.search(r"out of memory|cuda error:.*memory", error, re.IGNORECASE)
+        message = ("Ran out of graphics memory. Use one tile at a time or try a lower scale."
+                   if out_of_memory else "Upscaling failed. See comfy.log.")
+        track_finish(request, prompt_id, "failed", entry, error="out_of_memory" if out_of_memory else "error")
+        return web.json_response({"state": "failed", "message": message})
+    images = entry["outputs"].get("5", {}).get("images", [])
+    if not images:
+        track_finish(request, prompt_id, "failed", entry, error="no_image")
+        return web.json_response({"state": "failed", "message": "ComfyUI returned no image."})
+    filename = images[0]["filename"]
+    path = local_file(OUTPUT, filename, ASSET_NAME) or local_file(OUTPUT, filename, CUTOUT_NAME)
+    if path is None:
+        raise web.HTTPNotFound()
+    track_finish(request, prompt_id, "complete", entry, output=path)
+    return web.json_response({"state": "complete", "name": filename, "url": "/library/" + filename})
+
+
+async def cancel(request):
+    prompt_id = request.match_info["id"]
+    if not re.fullmatch(r"[0-9a-f-]{36}", prompt_id):
+        raise web.HTTPNotFound()
+    session = request.app[STATE]["http"]
+    try:
+        # Remove it if it is still waiting, then interrupt it only if it is the job running now,
+        # so cancelling never stops another person's upscale.
+        for path, payload in (("/queue", {"delete": [prompt_id]}), ("/interrupt", {"prompt_id": prompt_id})):
+            async with session.post(UPSTREAM + path, json=payload) as response:
+                if response.status >= 400:
+                    raise web.HTTPBadGateway(text="The engine could not cancel the upscale.")
+    except (ClientError, TimeoutError):
+        raise web.HTTPServiceUnavailable(text="ComfyUI disconnected. See comfy.log.")
+    # A job removed from the queue never reaches history; a running one is recorded by job() instead.
+    if prompt_id in request.app[STATE].get("jobs", {}):
+        try:
+            queue = await comfy(request, "/queue")
+        except (ClientError, TimeoutError):
+            queue = {}
+        if not any(item[1] == prompt_id for item in queue.get("queue_running", [])):
+            track_finish(request, prompt_id, "cancelled", None)
+    return web.json_response({"state": "cancelled"})
+
+
+def image_size(path):
+    try:
+        with Image.open(path) as image:  # reads the header only
+            return image.size
+    except Image.DecompressionBombError:
+        # Very large results (e.g. 4x of a 17 MP image) exceed Pillow's safety limit; read the PNG header directly.
+        try:
+            with PngImagePlugin.PngImageFile(path) as image:
+                return image.size
+        except (OSError, SyntaxError, ValueError):
+            return None, None
+    except (OSError, SyntaxError, ValueError):
+        return None, None
+
+
+def track_start(request, prompt_id, **meta):
+    request.app[STATE].setdefault("jobs", {})[prompt_id] = {"submitted": time.time(), **meta}
+
+
+def track_finish(request, prompt_id, status, entry, output=None, error=None):
+    """Append one analytics record the first time a job reaches a final state."""
+    meta = request.app[STATE].get("jobs", {}).pop(prompt_id, None)
+    if meta is None:
+        return  # already recorded, or submitted before this server started
+    stamps = {}
+    for event, data in (entry or {}).get("status", {}).get("messages", []):
+        if isinstance(data, dict) and isinstance(data.get("timestamp"), (int, float)):
+            stamps.setdefault(event, data["timestamp"] / 1000)
+            stamps["last"] = data["timestamp"] / 1000
+    start = stamps.get("execution_start")
+    record = {
+        "time": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(meta["submitted"])),
+        "status": status,
+        **{key: value for key, value in meta.items() if key != "submitted"},
+        "queue_s": max(0.0, round(start - meta["submitted"], 2)) if start else None,
+        "run_s": round(stamps["last"] - start, 2) if start and "last" in stamps else None,
+    }
+    if error:
+        record["error"] = error
+    if output is not None:
+        out_w, out_h = image_size(output)
+        record.update(out_w=out_w, out_h=out_h, bytes=output.stat().st_size,
+                      out_mp=round(out_w * out_h / 1e6, 2) if out_w else None)
+    try:
+        with ANALYTICS.open("a", encoding="utf-8") as log:
+            log.write(json.dumps(record) + "\n")
+    except OSError:
+        pass  # analytics must never break an upscale
+
+
+def summarize_analytics(records, output_dir):
+    def avg(values):
+        values = [v for v in values if isinstance(v, (int, float))]
+        return round(sum(values) / len(values), 2) if values else None
+
+    upscales = [r for r in records if r.get("kind") == "upscale"]
+    cutouts = [r for r in records if r.get("kind") == "cutout"]
+    done = [r for r in upscales if r.get("status") == "complete"]
+    by_factor = {}
+    for factor in ("1", "2", "4"):
+        rows = [r for r in done if r.get("factor") == factor]
+        megapixels = sum(r.get("out_mp") or 0 for r in rows)
+        seconds = sum(r.get("run_s") or 0 for r in rows)
+        by_factor[factor] = {
+            "count": len(rows), "avg_run_s": avg(r.get("run_s") for r in rows),
+            "avg_out_mp": avg(r.get("out_mp") for r in rows),
+            "mp_per_s": round(megapixels / seconds, 2) if seconds else None,
+        }
+    days = {}
+    for r in records:
+        if r.get("status") == "complete" and r.get("kind") in ("upscale", "cutout"):
+            days.setdefault(r["time"][:10], {"upscale": 0, "cutout": 0})[r["kind"]] += 1
+    files = [p for p in output_dir.glob("*.png") if p.is_file()]
+    finished = [r for r in upscales if r.get("status") in ("complete", "failed")]
+    cut_done = [r for r in cutouts if r.get("status") == "complete"]
+    return {
+        "since": records[0].get("time") if records else None,
+        "totals": {
+            "upscales": len(done),
+            "failed": sum(r.get("status") == "failed" for r in upscales),
+            "cancelled": sum(r.get("status") == "cancelled" for r in upscales),
+            "success_rate": round(len(done) / len(finished) * 100, 1) if finished else None,
+            "cutouts": len(cut_done),
+            "output_mp": round(sum(r.get("out_mp") or 0 for r in done), 1),
+            "gpu_minutes": round(sum(r.get("run_s") or 0 for r in records) / 60, 1),
+            "avg_queue_s": avg(r.get("queue_s") for r in done),
+        },
+        "by_factor": by_factor,
+        "cutout": {"count": len(cut_done), "avg_run_s": avg(r.get("run_s") for r in cut_done)},
+        "by_day": [{"day": day, **counts} for day, counts in sorted(days.items())[-14:]],
+        "recent": records[-15:][::-1],
+        "storage": {"files": len(files), "bytes": sum(p.stat().st_size for p in files)},
+    }
+
+
+def read_analytics():
+    try:
+        lines = ANALYTICS.read_text(encoding="utf-8").splitlines()[-5000:]
+    except OSError:
+        lines = []
+    records = []
+    for line in lines:
+        try:
+            records.append(json.loads(line))
+        except ValueError:
+            continue
+    return summarize_analytics(records, OUTPUT)
+
+
+async def analytics(request):
+    summary = await asyncio.to_thread(read_analytics)
+    try:
+        stats = await comfy(request, "/system_stats")
+        gpu = next((d for d in stats["devices"] if d["type"] == "cuda"), None)
+        summary["gpu"] = {"name": re.sub(r"^cuda:\d+\s*", "", gpu["name"].split(" : ")[0]), "vram_gb": round(gpu["vram_total"] / 2**30, 1)} if gpu else None
+    except (ClientError, TimeoutError, KeyError, web.HTTPException):
+        summary["gpu"] = None
+    return web.json_response(summary)
+
+
+def local_file(directory, name, pattern):
+    if not isinstance(name, str) or not pattern.fullmatch(name):
+        return None
+    path = directory / name
+    try:
+        if path.resolve(strict=True).parent == directory.resolve(strict=True) and path.is_file():
+            return path
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
+def asset_info(path):
+    try:
+        # Read only the PNG header and metadata, even for images too large to decode for a thumbnail.
+        with PngImagePlugin.PngImageFile(path) as image:
+            width, height = image.size
+            encoded_graph = image.info.get("prompt", "{}")
+            encoded_notes = image.info.get("upscale_studio", "{}")
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        return None
+    try:
+        graph = json.loads(encoded_graph)
+        notes = json.loads(encoded_notes)
+        source = graph["1"]["inputs"]["image"]
+        upscale = graph["4"]["inputs"]
+        factor = str(upscale["upscale_factor"])
+        creativity = upscale.get("creativity", upscale.get("creativity_base"))
+        source_name = notes.get("source_name", "")
+        notes = notes.get("notes", "")
+    except (AttributeError, TypeError, ValueError, KeyError):
+        source, factor, creativity, notes, source_name = None, None, None, "", ""
+    return {
+        "name": path.name, "width": width, "height": height,
+        "thumbnail": width * height <= THUMBNAIL_PIXELS,
+        "source": source if local_file(INPUT, source, INPUT_NAME) else None,
+        "factor": factor if factor in ("1", "2", "4") else None,
+        "creativity": creativity if type(creativity) is int and 0 <= creativity <= 8 else None,
+        "notes": notes[:1000] if isinstance(notes, str) else "",
+        "source_name": source_name[:255] if isinstance(source_name, str) else "",
+        "cutout": latest_cutout(path),
+    }
+
+
+def latest_cutout(path):
+    cutouts = [p.name for p in OUTPUT.glob(path.stem.rstrip("_") + "_cutout_*_.png") if CUTOUT_NAME.fullmatch(p.name)]
+    return max(cutouts, default=None)
+
+
+def read_library(offset):
+    files = (local_file(OUTPUT, path.name, ASSET_NAME) for path in OUTPUT.iterdir())
+    ordered = sorted((path for path in files if path),
+                     key=lambda path: int(path.stem.split("_")[1]), reverse=True)
+    page = ordered[offset:offset + PAGE_SIZE]
+    return {"items": [item for path in page if (item := asset_info(path))],
+            "next": offset + PAGE_SIZE if offset + PAGE_SIZE < len(ordered) else None}
+
+
+async def library(request):
+    offset = request.query.get("offset", "0")
+    if not re.fullmatch(r"[0-9]{1,8}", offset):
+        raise web.HTTPBadRequest(text="Invalid asset page.")
+    return web.json_response(await asyncio.to_thread(read_library, int(offset)))
+
+
+@lru_cache(maxsize=96)
+def asset_thumbnail(path, modified):
+    with Image.open(path) as image:
+        if image.format != "PNG" or image.width * image.height > THUMBNAIL_PIXELS:
+            raise ValueError("Cannot make a thumbnail for this asset")
+        image.thumbnail((256, 256), Image.Resampling.LANCZOS)
+        data = io.BytesIO()
+        image.convert("RGB").save(data, "WEBP", quality=80)
+        return data.getvalue()
+
+
+async def asset_file(request):
+    path = local_file(OUTPUT, request.match_info["name"], ASSET_NAME)
+    if path is None and "kind" not in request.match_info:
+        path = local_file(OUTPUT, request.match_info["name"], CUTOUT_NAME)
+    if path is None:
+        raise web.HTTPNotFound()
+    if request.match_info.get("kind") == "source":
+        info = await asyncio.to_thread(asset_info, path)
+        source = local_file(INPUT, info["source"], INPUT_NAME) if info else None
+        if source is None:
+            raise web.HTTPNotFound()
+        return web.FileResponse(source)
+    if request.match_info.get("kind") == "thumbnail":
+        try:
+            async with request.app[STATE]["thumbnails"]:
+                thumbnail = await asyncio.to_thread(asset_thumbnail, path, path.stat().st_mtime_ns)
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            raise web.HTTPNotFound()
+        return web.Response(body=thumbnail, content_type="image/webp", headers={"Cache-Control": "private, no-cache"})
+
+    response = web.FileResponse(path)
+    if request.query.get("download") == "1":
+        response.headers["Content-Disposition"] = f'attachment; filename="{path.name}"'
+    return response
+
+
+def remove_asset(path):
+    """Permanently delete an upscale, its background-removed copies, and its source if nothing else uses it."""
+    info = asset_info(path)
+    source = info["source"] if info else None
+    targets = [path] + [p for p in OUTPUT.glob(path.stem.rstrip("_") + "_cutout_*_.png") if CUTOUT_NAME.fullmatch(p.name)]
+    for target in targets:
+        target.unlink(missing_ok=True)
+    if source:
+        others = (local_file(OUTPUT, p.name, ASSET_NAME) for p in OUTPUT.glob("Upscale_*_.png"))
+        if not any(other and (item := asset_info(other)) and item["source"] == source for other in others):
+            (INPUT / source).unlink(missing_ok=True)
+    asset_thumbnail.cache_clear()
+    return [target.name for target in targets]
+
+
+async def delete_asset(request):
+    path = local_file(OUTPUT, request.match_info["name"], ASSET_NAME)
+    if path is None:
+        raise web.HTTPNotFound()
+    try:
+        removed = await asyncio.to_thread(remove_asset, path)
+    except OSError:
+        raise web.HTTPConflict(text="The file is in use. Try again in a moment.")
+    return web.json_response({"deleted": removed})
+
+
+async def cutout(request):
+    path = local_file(OUTPUT, request.match_info["name"], ASSET_NAME)
+    if path is None:
+        raise web.HTTPNotFound()
+    if not (COMFY / "ComfyUI" / "models" / "background_removal" / BG_MODEL).is_file():
+        raise web.HTTPServiceUnavailable(text="Background removal model is missing. Run Install.bat.")
+    # BiRefNet makes a foreground mask; JoinImageWithAlpha expects ComfyUI's inverted mask convention.
+    graph = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": f"{path.name} [output]"}},
+        "2": {"class_type": "LoadBackgroundRemovalModel", "inputs": {"bg_removal_name": BG_MODEL}},
+        "3": {"class_type": "RemoveBackground", "inputs": {"bg_removal_model": ["2", 0], "image": ["1", 0]}},
+        "4": {"class_type": "InvertMask", "inputs": {"mask": ["3", 0]}},
+        "6": {"class_type": "JoinImageWithAlpha", "inputs": {"image": ["1", 0], "alpha": ["4", 0]}},
+        "5": {"class_type": "SaveImage", "inputs": {"images": ["6", 0], "filename_prefix": path.stem.rstrip("_") + "_cutout"}},
+    }
+    try:
+        result = await comfy(request, "/prompt", {"prompt": graph})
+    except (ClientError, TimeoutError):
+        raise web.HTTPServiceUnavailable(text="Could not reach ComfyUI. See comfy.log.")
+    width, height = image_size(path)
+    track_start(request, result["prompt_id"], kind="cutout", in_w=width, in_h=height)
+    return web.json_response({"id": result["prompt_id"]})
+
+
+async def shutdown(request):
+    # Only this PC may stop the server, even once it is shared on the network.
+    if request.remote not in ("127.0.0.1", "::1"):
+        raise web.HTTPForbidden(text="Only the server PC can stop the server.")
+    stop = request.app[STATE].get("stop")
+    if stop is None:
+        raise web.HTTPServiceUnavailable(text="The server is still starting.")
+    # Answer first, then stop: run() cleans up and stops the engine too.
+    asyncio.get_running_loop().call_later(0.3, stop.set)
+    return web.json_response({"stopping": True})
+
+
+async def index(request):
+    return web.FileResponse(ROOT / "web" / "index.html")
+
+
+def create_app():
+    app = web.Application(client_max_size=MAX_UPLOAD, middlewares=[local_requests])
+    app.on_response_prepare.append(secure_response)
+    app.add_routes([web.get("/", index), web.get("/status", status), web.post("/upload", upload),
+                    web.post("/mask", upload_mask), web.post("/jobs", submit), web.get("/jobs/{id}", job), web.post("/jobs/{id}/cancel", cancel),
+                    web.get("/library", library), web.get("/library/{name}", asset_file),
+                    web.get("/library/{name}/{kind:source|thumbnail}", asset_file),
+                    web.post("/library/{name}/cutout", cutout),
+                    web.delete("/library/{name}", delete_asset),
+                    web.post("/shutdown", shutdown),
+                    web.get("/analytics", analytics),
+                    web.static("/assets", ROOT / "web")])
+    return app
+
+
+async def run():
+    if not (COMFY / "ComfyUI" / "custom_nodes" / "ComfyUI-Kandinsky-ImageSR2" / "__init__.py").is_file():
+        raise RuntimeError("Install NidAll/ComfyUI-Kandinsky-ImageSR2 in ComfyUI/custom_nodes.")
+    for directory in (INPUT, OUTPUT, ROOT / ".runtime" / "user", ROOT / ".runtime" / "temp"):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    app = create_app()
+    async with ClientSession(timeout=ClientTimeout(total=15), trust_env=False) as http:
+        state = app[STATE] = {"http": http, "thumbnails": asyncio.Semaphore(2)}
+        runner = web.AppRunner(app)
+        await runner.setup()
+        try:
+            await web.TCPSite(runner, "127.0.0.1", PORT).start()
+            try:
+                _, writer = await asyncio.open_connection("127.0.0.1", ENGINE_PORT)
+            except OSError:
+                pass
+            else:
+                writer.close()
+                await writer.wait_closed()
+                raise RuntimeError(f"Port {ENGINE_PORT} is already in use.")
+            with (ROOT / "comfy.log").open("wb") as log:
+                state["engine"] = subprocess.Popen(
+                    [sys.executable, "-s", "ComfyUI/main.py", "--windows-standalone-build",
+                     "--listen", "127.0.0.1", "--port", str(ENGINE_PORT), "--disable-auto-launch",
+                     "--offline", "--disable-assets", "--database-url", "sqlite:///:memory:",
+                     "--disable-all-custom-nodes", "--whitelist-custom-nodes", "ComfyUI-Kandinsky-ImageSR2",
+                     "--input-directory", str(INPUT), "--output-directory", str(OUTPUT),
+                     "--user-directory", str(ROOT / ".runtime" / "user"),
+                     "--temp-directory", str(ROOT / ".runtime" / "temp")],
+                    cwd=COMFY, env={**os.environ, "AIOHTTP_NOSENDFILE": "1"},
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            print(f"Xync-image-upscale is running at {URL}. Press Ctrl+C to stop.", flush=True)
+            if os.environ.get("UPSCALE_SKIP_BROWSER") != "1":
+                await asyncio.to_thread(webbrowser.open_new, URL)
+            # Runs until Ctrl+C or POST /shutdown (Stop Server.bat or the app's Stop button).
+            state["stop"] = asyncio.Event()
+            await state["stop"].wait()
+            print("Stopping Xync-image-upscale...", flush=True)
+        finally:
+            await runner.cleanup()
+            engine = state.get("engine")
+            if engine and engine.poll() is None:
+                engine.terminate()
+                engine.wait()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        pass
+    except (OSError, RuntimeError) as error:
+        sys.exit(str(error))

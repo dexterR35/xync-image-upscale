@@ -1,0 +1,11 @@
+# Your images and results stay on your PC
+input/
+output/
+
+# Local runtime, logs, usage data and backups
+.runtime/
+.install/
+.backup-ui/
+__pycache__/
+*.log
+analytics.jsonl
