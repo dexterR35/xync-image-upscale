@@ -14,6 +14,7 @@
     install.ps1 -IncludeInt8    Also download the INT8 model without asking.
     install.ps1 -SkipInt8       Never download the INT8 model.
     install.ps1 -IncludeRSFNet Install the academic and non-commercial RSFNet retouch model.
+    install.ps1 -IncludeDeMoE  Install the non-commercial DeMoE deblur model and examples.
     install.ps1 -Verify         Also re-check SHA-256 of models that are already present.
     install.ps1 -ComfyDir PATH  Use a different ComfyUI Portable folder (same as UPSCALE_COMFY_DIR).
 #>
@@ -22,6 +23,7 @@ param(
     [switch]$IncludeInt8,
     [switch]$SkipInt8,
     [switch]$IncludeRSFNet,
+    [switch]$IncludeDeMoE,
     [switch]$Verify
 )
 
@@ -68,6 +70,23 @@ if ($IncludeRSFNet) {
         Sha = "9d343542ca311fb7eb868fc8c14eb24a76faa91e3eb4f8ae6468dd8de76b8118"
         Url = "https://huggingface.co/Vicky0522/RSFNet-models/resolve/main/RSFNet_map_fivek_zas.pth"
     }
+}
+if ($IncludeDeMoE) {
+    $code = "https://raw.githubusercontent.com/cidautai/DeMoE/b94965eff1889f99ed570cacd057d6501b1a1814"
+    $examples = "https://huggingface.co/spaces/Cidaut/DeMoE/resolve/3b1c7ee3f5465137533eb19c56619b9fe6466735/examples"
+    $PhotoModels += @(
+        @{ Name="DeMoE.pt"; Size=80848778; Sha="5b0aef148ffcb1a5572b4da6cbd33f86ed2e18639db28b46838aae46bcd011a5"; Url="https://huggingface.co/Cidaut/DeMoE/resolve/af92959bafe437a32caefe312c5b897fdd5eab66/DeMoE.pt" },
+        @{ Name="DeMoE.py"; Size=4722; Sha="9052afa02cc8dc6e2d990ecf7356a0b4a994c85e5b6c8d665ddab9c73bf3030e"; Url="$code/archs/DeMoE.py" },
+        @{ Name="arch_model.py"; Size=3759; Sha="1bbfa0bfcca0905b41b3bfd4cb7053b2c77ee6a2e6d34a320f494de34e15a8b6"; Url="$code/archs/arch_model.py" },
+        @{ Name="arch_util.py"; Size=2596; Sha="4c1907331b1e74990b814030401c8435977116f46ddb1cbfca48cf6636f147d3"; Url="$code/archs/arch_util.py" },
+        @{ Name="moeblocks.py"; Size=2412; Sha="c07ee117e413fd4ee9fbddfee63adb68bb3c220aa0da391250df6165441c372d"; Url="$code/archs/moeblocks.py" },
+        @{ Name="LICENSE"; Size=20938; Sha="47af901517d801751c0477a055c61ee18d571eddf73acc8d5423a83f56fcce57"; Url="$code/LICENSE" },
+        @{ Name="defocus.png"; Size=7215582; Sha="0f15ee1e9e132a78121d30807ac736ef2002bdfca77d3b6d6f12f7c917477b1b"; Url="$examples/defocus/1P0A1811.png" },
+        @{ Name="low_light.png"; Size=246053; Sha="c566978dafd3282daa3f00e3366444f5acd96eedd4855d88f8b109289e7a7d31"; Url="$examples/low_light/0031.png" },
+        @{ Name="global_motion.png"; Size=482386; Sha="ac968c8d9d6a584822bdbee6648414a4f8d39e93bfd4896b7a07f8afcd6d2757"; Url="$examples/global_motion/blur_4.png" },
+        @{ Name="synth_global_motion.png"; Size=984345; Sha="5df0bf03ebcf840862de3f50a41e5f849075d61ad8584831a05278fd3583b914"; Url="$examples/synth_global_motion/000050.png" },
+        @{ Name="local_motion.png"; Size=3467683; Sha="a873478349366796559b7d9c934d66bfa24a496197cf23b465c55d7a39efddd3"; Url="$examples/local_motion/12_blur.png" }
+    ) | ForEach-Object { $_.Name = "demoe\$($_.Name)"; $_ }
 }
 
 function Step($text) { Write-Host ""; Write-Host "== $text" -ForegroundColor Magenta }

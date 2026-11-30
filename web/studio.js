@@ -39,6 +39,21 @@ let maskHasPaint = false;
 // target is the <img> showing it ("result", "original" when there is no source, or null when too large to preview).
 let shown;
 let bgBusy = false;
+let tool = "upscale";
+const blurResult = byId("deblur-use-result");
+const blurModes = {
+  auto: ["Auto", "Let DeMoE choose the blur type."],
+  defocus: ["Defocus", "For missed focus or soft lens blur."],
+  low_light: ["Low-Light", "For blur in dim or night photos."],
+  global_motion: ["Global-Motion", "For camera shake across the photo."],
+  synth_global_motion: ["Synth-Global-Motion", "Use the expert trained on simulated camera shake."],
+  local_motion: ["Local-Motion", "For movement in part of the frame."],
+};
+const selectedBlur = () => form.querySelector('input[name="blur"]:checked').value;
+const deblurAsset = () => shown && (blurResult.checked || !file) ? shown : null;
+const upscaleDeblur = byId("upscale-deblur");
+const upscaleBlurMode = byId("upscale-deblur-mode");
+const upscaleBlurOrder = () => form.querySelector('input[name="upscale-deblur-order"]:checked').value;
 
 const selectedFactor = () => form.querySelector('input[name="factor"]:checked').value;
 
@@ -130,9 +145,19 @@ function updateControls() {
   }
   for (const range of form.querySelectorAll('input[type="range"]')) fillRange(range);
   formatDimensions();
-  run.textContent = busy ? "Upscaling…" : "Upscale image · " + factor + "×";
+  const deblurring = tool === "deblur";
+  byId("upscale-deblur-options").hidden = !upscaleDeblur.checked;
+  byId("upscale-deblur-hint").textContent = upscaleBlurOrder() === "before"
+    ? "Recommended for a blurry source. Processes fewer pixels."
+    : "Deblurs the finished upscale. This can take longer.";
+  byId("deblur-input").hidden = !deblurring || !shown || !file;
+  byId("deblur-hint").textContent = blurModes[selectedBlur()][1];
+  if (deblurring) run.textContent = busy ? "Deblurring…" : "Deblur " + (deblurAsset() ? "result" : "image");
+  else run.textContent = busy ? upscaleDeblur.checked ? "Upscale + deblur…" : "Upscaling…"
+    : (upscaleDeblur.checked ? "Upscale + deblur · " : "Upscale image · ") + factor + "×";
   run.classList.toggle("busy", busy);
-  run.disabled = busy || !ready || !file || (masked && !maskHasPaint);
+  run.disabled = deblurring ? busy || bgBusy || (!file && !deblurAsset())
+    : busy || !ready || !file || (masked && !maskHasPaint);
   updateBgTools();
 }
 
@@ -141,12 +166,14 @@ function formatDimensions() {
   const width = original.naturalWidth;
   const height = original.naturalHeight;
   byId("source-detail").textContent = width + " × " + height + " px";
-  const factor = Number(selectedFactor());
+  const deblurring = tool === "deblur";
+  const factor = deblurring ? 1 : Number(selectedFactor());
   const target = result.hidden ? width * factor + " × " + height * factor
     : result.naturalWidth + " × " + result.naturalHeight;
   byId("dimensions").textContent = width + " × " + height + " → " + target + " px";
-  const outW = result.hidden ? width * factor : result.naturalWidth;
-  const outH = result.hidden ? height * factor : result.naturalHeight;
+  const useOriginal = result.hidden || (deblurring && !deblurAsset());
+  const outW = useOriginal ? width * factor : result.naturalWidth;
+  const outH = useOriginal ? height * factor : result.naturalHeight;
   byId("target-size").textContent = "Output " + outW + " × " + outH;
   byId("run-estimate").textContent = (outW * outH / 1e6).toFixed(1) + " MP";
 }
@@ -281,10 +308,10 @@ async function chooseImage(selected) {
   showResult();
   resetMask(preview.naturalWidth, preview.naturalHeight);
   showPreview(url);
-  setMaskEditing(protect.checked);
+  setMaskEditing(tool === "upscale" && protect.checked);
   byId("file-name").textContent = file.name;
   byId("file-name").title = file.name;
-  statusText.textContent = ready ? "Ready to upscale" : "Waiting for the engine";
+  statusText.textContent = tool === "deblur" ? "Ready to deblur" : ready ? "Ready to upscale" : "Waiting for the engine";
   updateControls();
 }
 
@@ -385,14 +412,14 @@ function setStep(step) {
   if (step === "finish") setRenderProgress(0.97);
 }
 
-function setBusy(value) {
+function setBusy(value, {tiled = true} = {}) {
   busy = value;
   for (const element of form.elements) element.disabled = value;
   picker.disabled = value;
-  canvasProgress.hidden = !value;
-  preview.classList.toggle("is-rendering", value);
-  statusText.classList.toggle("visually-hidden", value);
-  if (value) {
+  canvasProgress.hidden = !value || !tiled;
+  preview.classList.toggle("is-rendering", value && tiled);
+  statusText.classList.toggle("visually-hidden", value && tiled);
+  if (value && tiled) {
     buildTiles();
     const outMP = original.naturalWidth * original.naturalHeight * Number(selectedFactor()) ** 2 / 1e6;
     render = {start: performance.now(), upscaleStart: performance.now(), tau: 10 + outMP * 3, step: "upload"};
@@ -458,6 +485,10 @@ async function requestCancel(id) {
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (tool === "deblur") {
+    await runDeblur();
+    return;
+  }
   if (!file || busy || !ready || (protect.checked && !maskHasPaint)) return;
   const masked = protect.checked;
   const options = {
@@ -466,6 +497,10 @@ form.addEventListener("submit", async (event) => {
     // Engine settings (precision, decode, tiling, attention) are fixed server-side at best quality.
     source_name: file.name,
   };
+  if (upscaleDeblur.checked) {
+    options.deblur_order = upscaleBlurOrder();
+    options.deblur_mode = upscaleBlurMode.value;
+  }
   if (masked) {
     options.creativity_protect = Number(protectCreativity.value);
     options.feather_px = Number(feather.value);
@@ -505,7 +540,10 @@ form.addEventListener("submit", async (event) => {
           canvasProgress.classList.add("waiting");
         } else if (job.state === "running" && render.step !== "upscale") {
           canvasProgress.classList.remove("waiting");
-          showRenderStage(`Upscaling at ${options.factor}×…`, "upscale");
+          const label = options.deblur_order
+            ? `Upscale + deblur · ${options.deblur_order === "before" ? "before" : "after"}`
+            : `Upscaling at ${options.factor}×…`;
+          showRenderStage(label, "upscale");
         }
       }
       if (job.state === "failed") throw new Error(job.message);
@@ -529,7 +567,7 @@ form.addEventListener("submit", async (event) => {
         showResult(job.url);
         setShown(job.name, job.url, null, "result");
         revealResult();
-        statusText.textContent = "Upscale complete";
+        statusText.textContent = options.deblur_order ? "Upscale and deblur complete" : "Upscale complete";
         loadHistory(true, job.name);
         break;
       }
@@ -837,8 +875,14 @@ async function openAsset(item, message) {
   const url = "/library/" + encodeURIComponent(item.name);
   currentAsset = item.name;
   markCurrent();
+  if (item.kind === "upscale") {
+    upscaleDeblur.checked = Boolean(item.deblur_order);
+    const order = item.deblur_order === "after" ? "after" : "before";
+    form.querySelector(`input[name="upscale-deblur-order"][value="${order}"]`).checked = true;
+    upscaleBlurMode.value = Object.hasOwn(blurModes, item.deblur_mode) ? item.deblur_mode : "auto";
+  }
   statusText.textContent = "Opening " + item.name + "…";
-  if (item.source) {
+  if (item.source || item.source_asset) {
     try {
       const response = await fetch(url + "/source");
       if (!response.ok) throw new Error();
@@ -849,10 +893,10 @@ async function openAsset(item, message) {
       setMaskEditing(false);
       uploadedImage = item.source;
     } catch {
-      item = {...item, source: null};
+      item = {...item, source: null, source_asset: null};
     }
   }
-  if (!item.source) {
+  if (!item.source && !item.source_asset) {
     file = undefined;
     uploadedImage = undefined;
     showResult();
@@ -947,11 +991,11 @@ function setShown(name, url, cutoutName, target, kind = "upscale") {
     cutoutUrl: cutoutName ? "/library/" + encodeURIComponent(cutoutName) : null};
   original.classList.remove("cutout");
   result.classList.remove("cutout");
-  const label = {retouched: "Retouched", restored: "Restored", colorized: "Colorized"}[kind] || "Upscaled";
+  const label = {retouched: "Retouched", restored: "Restored", colorized: "Colorized", deblurred: "Deblurred"}[kind] || "Upscaled";
   byId("compare-labels").lastElementChild.textContent = label;
   result.alt = label + " image";
   if (target === "result") recommendRestoration(kind === "upscale" ? original : result, url);
-  updateBgTools();
+  updateControls();
 }
 
 // Looks elements up each time: updateControls() can run before this part of the script has.
@@ -1022,13 +1066,88 @@ async function removeBackground() {
   } finally {
     bgBusy = false;
     preview.classList.remove("bg-working");
-    updateBgTools();
+    updateControls();
   }
 }
 
 byId("bg-remove").addEventListener("click", removeBackground);
 byId("bg-keep").addEventListener("click", () => showCutout(false));
 byId("bg-cut").addEventListener("click", () => showCutout(true));
+
+function selectTool(next) {
+  if (busy) return;
+  tool = next;
+  const deblurring = next === "deblur";
+  byId("tool-upscale").setAttribute("aria-pressed", String(!deblurring));
+  byId("tool-deblur").setAttribute("aria-pressed", String(deblurring));
+  for (const card of form.querySelectorAll("[data-upscale-only]")) card.hidden = deblurring;
+  byId("deblur-settings").hidden = !deblurring;
+  if (deblurring) setMaskEditing(false);
+  updateControls();
+}
+
+async function runDeblur() {
+  if (busy || bgBusy) return;
+  const asset = deblurAsset();
+  if (!asset && !file) return;
+  const mode = selectedBlur();
+  setBusy(true, {tiled: false});
+  preview.classList.add("bg-working");
+  let item;
+  try {
+    let input;
+    if (asset) {
+      const base = asset.cut ? asset.cutoutUrl : asset.url;
+      input = {asset: decodeURIComponent(base.split("/").pop()), source_name: asset.name};
+    } else {
+      statusText.textContent = "Uploading image…";
+      uploadedImage ??= (await json("/upload", {method: "POST", body: file})).image;
+      input = {image: uploadedImage, source_name: file.name};
+    }
+    statusText.textContent = "Deblurring with DeMoE…";
+    item = await json("/deblur", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({...input, mode}),
+    });
+  } catch (error) {
+    statusText.textContent = error.message;
+  } finally {
+    preview.classList.remove("bg-working");
+    setBusy(false);
+  }
+  if (!item) return;
+  const expert = blurModes[item.deblur_expert]?.[0];
+  await openAsset(item, mode === "auto" && expert ? "Deblurred · Auto chose " + expert : "Deblurred photo saved");
+  loadHistory(true, item.name);
+}
+
+byId("tool-upscale").addEventListener("click", () => selectTool("upscale"));
+byId("tool-deblur").addEventListener("click", () => selectTool("deblur"));
+upscaleDeblur.addEventListener("change", updateControls);
+for (const order of form.querySelectorAll('input[name="upscale-deblur-order"]')) {
+  order.addEventListener("change", updateControls);
+}
+blurResult.addEventListener("change", updateControls);
+for (const mode of form.querySelectorAll('input[name="blur"]')) mode.addEventListener("change", updateControls);
+byId("deblur-example").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const mode = selectedBlur();
+  const initialSelection = selection;
+  button.disabled = true;
+  try {
+    const response = await fetch("/deblur/examples/" + mode);
+    if (!response.ok) throw new Error(await response.text());
+    const image = await response.blob();
+    if (tool !== "deblur" || busy || selection !== initialSelection || selectedBlur() !== mode) return;
+    currentAsset = undefined;
+    markCurrent();
+    await chooseImage(new File([image], blurModes[mode][0] + " example.png", {type: "image/png"}));
+  } catch (error) {
+    byId("deblur-hint").textContent = error.message || "Could not load the example.";
+  } finally {
+    button.disabled = busy;
+  }
+});
 
 function recommendRestoration(image, url) {
   if (shown?.url !== url || !image.naturalWidth) return;

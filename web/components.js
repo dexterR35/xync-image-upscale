@@ -94,11 +94,12 @@
   }
 
   function historyTile(item, {current = false, fresh = false, index = 0, onOpen, onDelete} = {}) {
-    const edit = {retouched: "Retouched", restored: "Restored", colorized: "Colorized"}[item.kind];
+    const edit = {retouched: "Retouched", restored: "Restored", colorized: "Colorized", deblurred: "Deblurred"}[item.kind];
     const open = el("button", {
       type: "button", class: "history-item" + (current ? " current" : "") + (fresh ? " fresh" : ""),
       dataset: {name: item.name},
-      title: `${item.source_name || item.name}\n${item.width} × ${item.height}` + (item.notes ? "\n" + item.notes : ""),
+      title: `${item.source_name || item.name}\n${item.width} × ${item.height}`
+        + (item.deblur_order ? "\nDeblur " + item.deblur_order + " upscale" : "") + (item.notes ? "\n" + item.notes : ""),
       "aria-label": `Open ${edit ? edit + " copy of " : ""}${item.source_name || item.name}, ${item.width} by ${item.height}`,
       onClick: () => onOpen?.(item),
     },

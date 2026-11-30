@@ -154,6 +154,17 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 /* ---------- Sidebar ---------- */
 .settings { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line-soft); background: var(--bg-1) }
 .fields { flex: 1; overflow: auto; padding: 12px; display: grid; gap: 10px; align-content: start; scrollbar-width: thin; scrollbar-color: #2a2836 transparent }
+.sidebar-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); animation: none }
+.sidebar-tools button[aria-pressed="true"] { border-color: var(--purple); background: var(--purple-soft) }
+.segments.deblur-modes { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+.segments.deblur-modes span { min-height: 37px; place-content: center; padding: 4px; text-align: center }
+.segments.deblur-modes b { font-size: 11px }
+.deblur-input { display: flex; align-items: center; gap: 6px; margin-top: 12px }
+#deblur-example { margin-top: 8px; width: 100% }
+#upscale-deblur-options { display: grid; gap: 7px; padding-top: 10px }
+#upscale-deblur-options :is(.hint, .row-label) { margin: 0 }
+#upscale-deblur-mode { width: 100%; padding: 6px 9px; color: var(--ink); background: var(--bg-0);
+  border: 1px solid var(--line-mid); border-radius: 6px; font: inherit }
 .source-button { width: 100%; display: flex; align-items: center; gap: 11px; padding: 9px; cursor: pointer; border: 1px dashed var(--line-hi); border-radius: var(--radius); transition: background .2s, border-color .2s }
 .source-button:hover { background: rgba(255, 255, 255, .04); border-color: rgba(166, 139, 255, .5) }
 .source-button > span:last-child { min-width: 0 }

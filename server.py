@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import photo_edits
 import rsfnet
+import deblur
 
 COMFY = Path(sys.executable).resolve().parents[1]
 PORT = 8012
@@ -33,13 +34,14 @@ LOADER = "KandinskyImageSR2Loader"
 UPSCALE = "KandinskyImageSR2Upscale"
 MASKED = "KandinskyImageSR2MaskedDualUpscale"
 ATTENTION = "ModelAttentionBackend"
+DEBLUR_NODE = "XyncDeMoEDeblur"
 MASK_NAME = re.compile(r"protect_[0-9a-f]{32}\.png")
 MASK_EDGE = 1536
 INPUT = ROOT / "input"
 OUTPUT = ROOT / "output"
 FORMATS = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}
 MAX_UPLOAD = 100 * 1024 * 1024
-EDIT_STEM = r"(?:Retouched|Restored|Colorized)_[0-9a-f]{32}"
+EDIT_STEM = r"(?:Retouched|Restored|Colorized|Deblurred)_[0-9a-f]{32}"
 ASSET_NAME = re.compile(rf"(?:Upscale_\d+_|{EDIT_STEM})\.png")
 CUTOUT_NAME = re.compile(rf"(?:Upscale_\d+|{EDIT_STEM})_cutout_\d+_\.png")
 BG_MODEL = "birefnet.safetensors"
@@ -188,6 +190,12 @@ def job_settings(payload, options):
     }
     if type(settings["exact_mode"]) is not bool:
         raise web.HTTPBadRequest(text="Invalid exact mode.")
+    order = choice("deblur_order", "off", ("off", "before", "after"))
+    if order != "off":
+        if not deblur.available():
+            raise web.HTTPServiceUnavailable(text="Run Install.bat -IncludeDeMoE to enable Deblur.")
+        settings["deblur_order"] = order
+        settings["deblur_mode"] = choice("deblur_mode", "auto", ("auto", *deblur.MODES))
     mask = payload.get("mask")
     if mask is not None:
         if local_file(INPUT, mask, MASK_NAME) is None:
@@ -230,6 +238,14 @@ def workflow(image, settings):
     if settings["attention"] != "default":
         graph["7"] = {"class_type": ATTENTION, "inputs": {"model": ["2", 0], "attention": settings["attention"]}}
         inputs["model"] = ["7", 0]
+    if order := settings.get("deblur_order"):
+        graph["8"] = {"class_type": DEBLUR_NODE, "inputs": {
+            "image": ["1" if order == "before" else "4", 0], "blur_type": settings["deblur_mode"],
+        }}
+        if order == "before":
+            inputs["image"] = ["8", 0]
+        else:
+            graph["5"]["inputs"]["images"] = ["8", 0]
     return graph
 
 
@@ -322,11 +338,14 @@ async def job(request):
         track_finish(request, prompt_id, "cancelled", entry)
         return web.json_response({"state": "cancelled", "message": "Upscale cancelled."})
     if details["status_str"] == "error":
-        error = next((data["exception_message"] for event, data in details["messages"]
-                      if event == "execution_error"), "ComfyUI stopped the upscale.")
+        failure = next((data for event, data in details["messages"] if event == "execution_error"), {})
+        error = failure.get("exception_message", "ComfyUI stopped the upscale.")
         out_of_memory = re.search(r"out of memory|cuda error:.*memory", error, re.IGNORECASE)
         message = ("Ran out of graphics memory. Use one tile at a time or try a lower scale."
                    if out_of_memory else "Upscaling failed. See comfy.log.")
+        if failure.get("node_type") == DEBLUR_NODE:
+            message = ("Deblur ran out of graphics memory. Try Deblur Before upscale or use a lower scale."
+                       if out_of_memory else "Deblur failed during upscale. See comfy.log.")
         track_finish(request, prompt_id, "failed", entry, error="out_of_memory" if out_of_memory else "error")
         return web.json_response({"state": "failed", "message": message})
     images = entry["outputs"].get("5", {}).get("images", [])
@@ -518,16 +537,43 @@ def asset_info(path):
         notes = notes.get("notes", "")
     except (AttributeError, TypeError, ValueError, KeyError):
         source, factor, creativity, notes, source_name = None, None, None, "", ""
+        graph = {}
+    try:
+        edit = json.loads(encoded_notes)
+        input_name = edit.get("deblur_source")
+        input_asset = edit.get("source_asset")
+        if input_name or input_asset:
+            source = input_name
+            source_name = edit.get("source_name", "")
+            factor, creativity = None, None
+    except (AttributeError, ValueError, TypeError):
+        input_asset = None
+    deblur_order = deblur_mode = None
+    try:
+        node = graph["8"]
+        mode = node["inputs"]["blur_type"]
+        if node["class_type"] == DEBLUR_NODE and mode in ("auto", *deblur.MODES):
+            if graph["4"]["inputs"]["image"] == ["8", 0]:
+                deblur_order, deblur_mode = "before", mode
+            elif graph["5"]["inputs"]["images"] == ["8", 0]:
+                deblur_order, deblur_mode = "after", mode
+    except (KeyError, TypeError):
+        pass
     return {
         "name": path.name, "width": width, "height": height,
         "kind": path.stem.split("_", 1)[0].lower(),
         "thumbnail": width * height <= THUMBNAIL_PIXELS,
         "source": source if local_file(INPUT, source, INPUT_NAME) else None,
+        "source_asset": input_asset if (
+            local_file(OUTPUT, input_asset, ASSET_NAME) or local_file(OUTPUT, input_asset, CUTOUT_NAME)
+        ) else None,
         "factor": factor if factor in ("1", "2", "4") else None,
         "creativity": creativity if type(creativity) is int and 0 <= creativity <= 8 else None,
         "notes": notes[:1000] if isinstance(notes, str) else "",
         "source_name": source_name[:255] if isinstance(source_name, str) else "",
         "cutout": latest_cutout(path),
+        "deblur_order": deblur_order,
+        "deblur_mode": deblur_mode,
     }
 
 
@@ -577,7 +623,11 @@ async def asset_file(request):
         raise web.HTTPNotFound()
     if request.match_info.get("kind") == "source":
         info = await asyncio.to_thread(asset_info, path)
-        source = local_file(INPUT, info["source"], INPUT_NAME) if info else None
+        source = None
+        if info:
+            source = (local_file(INPUT, info["source"], INPUT_NAME)
+                      or local_file(OUTPUT, info["source_asset"], ASSET_NAME)
+                      or local_file(OUTPUT, info["source_asset"], CUTOUT_NAME))
         if source is None:
             raise web.HTTPNotFound()
         return web.FileResponse(source)
@@ -622,6 +672,17 @@ async def delete_asset(request):
     return web.json_response({"deleted": removed})
 
 
+def save_photo(image, label, metadata):
+    output = OUTPUT / f"{label}_{uuid.uuid4().hex}.png"
+    temporary = output.with_suffix(".part")
+    try:
+        image.save(temporary, format="PNG", pnginfo=metadata)
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return asset_info(output)
+
+
 def render_photo(path, base, mode, settings, preview, strength, face_color=0, cleanup=45, color_intensity=100):
     with Image.open(base) as image:
         if image.width * image.height > THUMBNAIL_PIXELS:
@@ -656,15 +717,66 @@ def render_photo(path, base, mode, settings, preview, strength, face_color=0, cl
         for key in ("prompt", "upscale_studio"):
             if isinstance(source.info.get(key), str):
                 metadata.add_text(key, source.info[key])
-    label = "Retouched" if mode == "retouch" else mode.title()
-    output = OUTPUT / f"{label}_{uuid.uuid4().hex}.png"
-    temporary = output.with_suffix(".part")
+    return save_photo(edited, "Retouched" if mode == "retouch" else mode.title(), metadata)
+
+
+def render_deblur(path, input_file, mode, source_name):
+    with Image.open(path) as image:
+        if image.width * image.height > THUMBNAIL_PIXELS:
+            raise ValueError("Deblur supports images up to 64 megapixels.")
+        restored, selected = deblur.restore(image, mode)
+    metadata = PngImagePlugin.PngInfo()
+    metadata.add_text("upscale_studio", json.dumps({
+        "deblur_source" if input_file else "source_asset": path.name,
+        "source_name": source_name,
+        "deblur_mode": mode,
+        "deblur_expert": selected,
+    }))
+    return {**save_photo(restored, "Deblurred", metadata), "deblur_expert": selected}
+
+
+async def deblur_request(request):
     try:
-        edited.save(temporary, format="PNG", pnginfo=metadata)
-        temporary.replace(output)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return asset_info(output)
+        payload = await request.json()
+    except ValueError:
+        raise web.HTTPBadRequest(text="Invalid deblur request.")
+    if not isinstance(payload, dict) or payload.get("mode") not in ("auto", *deblur.MODES):
+        raise web.HTTPBadRequest(text="Choose a valid blur type.")
+    if not deblur.available():
+        raise web.HTTPServiceUnavailable(text="Run Install.bat -IncludeDeMoE to enable Deblur.")
+    input_file = "image" in payload
+    source_name = payload.get("source_name", "")
+    if not isinstance(source_name, str):
+        raise web.HTTPBadRequest(text="Invalid source name.")
+    async with request.app[STATE]["photo_lock"]:
+        if input_file:
+            source = local_file(INPUT, payload.get("image"), INPUT_NAME)
+        else:
+            name = payload.get("asset")
+            source = local_file(OUTPUT, name, ASSET_NAME) or local_file(OUTPUT, name, CUTOUT_NAME)
+        if source is None:
+            raise web.HTTPNotFound(text="Choose an image to deblur.")
+        try:
+            item = await asyncio.to_thread(render_deblur, source, input_file, payload["mode"], source_name[:255])
+        except Image.DecompressionBombError:
+            raise web.HTTPBadRequest(text="Deblur supports images up to 64 megapixels.")
+        except ValueError as error:
+            raise web.HTTPBadRequest(text=str(error))
+        except Exception:
+            logging.exception("Deblur failed")
+            raise web.HTTPInternalServerError(text="Deblur could not process this image. See server.err.log.")
+    return web.json_response(item)
+
+
+async def deblur_example(request):
+    mode = request.match_info["mode"]
+    mode = "global_motion" if mode == "auto" else mode
+    if mode not in deblur.MODES:
+        raise web.HTTPNotFound()
+    path = deblur.DIRECTORY / (mode + ".png")
+    if not path.is_file():
+        raise web.HTTPNotFound(text="Run Install.bat -IncludeDeMoE to install the sample photos.")
+    return web.FileResponse(path)
 
 
 async def photo(request):
@@ -776,7 +888,8 @@ def create_app():
                     web.get("/library", library), web.get("/library/{name}", asset_file),
                     web.get("/library/{name}/{kind:source|thumbnail}", asset_file),
                     web.post("/library/{name}/cutout", cutout),
-                    web.post("/library/{name}/photo", photo),
+                    web.post("/library/{name}/photo", photo), web.post("/deblur", deblur_request),
+                    web.get("/deblur/examples/{mode}", deblur_example),
                     web.delete("/library/{name}", delete_asset),
                     web.post("/shutdown", shutdown),
                     web.get("/analytics", analytics),
@@ -789,6 +902,8 @@ async def run():
         raise RuntimeError("Install NidAll/ComfyUI-Kandinsky-ImageSR2 in ComfyUI/custom_nodes.")
     for directory in (INPUT, OUTPUT, ROOT / ".runtime" / "user", ROOT / ".runtime" / "temp"):
         directory.mkdir(parents=True, exist_ok=True)
+    node_paths = ROOT / ".runtime" / "comfy_node_paths.yaml"
+    node_paths.write_text(json.dumps({"xync": {"custom_nodes": str(ROOT / "comfy_nodes")}}), encoding="utf-8")
 
     app = create_app()
     async with ClientSession(timeout=ClientTimeout(total=15), trust_env=False) as http:
@@ -810,7 +925,8 @@ async def run():
                     [sys.executable, "-s", "ComfyUI/main.py", "--windows-standalone-build",
                      "--listen", "127.0.0.1", "--port", str(ENGINE_PORT), "--disable-auto-launch",
                      "--offline", "--disable-assets", "--database-url", "sqlite:///:memory:",
-                     "--disable-all-custom-nodes", "--whitelist-custom-nodes", "ComfyUI-Kandinsky-ImageSR2",
+                     "--extra-model-paths-config", str(node_paths),
+                     "--disable-all-custom-nodes", "--whitelist-custom-nodes", "ComfyUI-Kandinsky-ImageSR2", "xync_deblur",
                      "--input-directory", str(INPUT), "--output-directory", str(OUTPUT),
                      "--user-directory", str(ROOT / ".runtime" / "user"),
                      "--temp-directory", str(ROOT / ".runtime" / "temp")],

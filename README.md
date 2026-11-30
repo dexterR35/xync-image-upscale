@@ -118,6 +118,8 @@ Creativity is how much new detail the AI is allowed to invent.
 ### 4. Upscale
 Click **Upscale image**. You'll see the picture rebuild piece by piece, with a progress ring and the time so far. If someone else is already upscaling, you'll see your place in the queue. Click **Cancel** or press **Esc** to stop it.
 
+For blurry originals, enable **Deblur with upscale**. **Before upscale** is the default and processes fewer pixels. Choose **After upscale** to apply DeMoE to the finished image. Either order runs as a single workflow and saves one final PNG in History. In ComfyUI, the stage is named **Xync DeMoE Deblur**. Run `Install.bat -IncludeDeMoE` to install its model.
+
 ### 5. Compare and download
 Drag the divider left and right to compare **Original** and **Upscaled**. Scroll to zoom, or press **L** for a magnifier. When you're happy, click **Download PNG**.
 
@@ -132,6 +134,12 @@ Click **Remove background** under the image. The app cuts out the subject and sh
 - **Retouch** opens an editor with exposure, contrast, saturation, warmth, shadows, and highlights. **Auto retouch · RSFNet** applies the suggested adjustments. You can change their strength, see where the model applies the filters, and fine-tune the result. Install the academic and non-commercial RSFNet checkpoint with `Install.bat -IncludeRSFNet`. [RSFNet terms and setup](https://github.com/Vicky0522/RSFNet) · [Paper examples](https://arxiv.org/html/2303.08682#A3)
 
 Restoration starts from the selected upscale. Adjust **Scan cleanup**, **Color intensity**, and **Face color**, or use the tone controls to fine-tune the result. DDColor starts with **Face color** at 65%. On an already colorized photo, open **Retouch** for the same face control. Drag the divider to compare, scroll or use **−** and **+** to zoom, and drag the image to pan. **Save to History** adds a full-size PNG as a new entry. The editor supports up to 64 megapixels.
+
+### 8. Deblur a photo (optional)
+
+Select **Deblur** in the sidebar. Choose **Auto**, **Defocus**, **Low-Light**, **Global-Motion**, **Synth-Global-Motion**, or **Local-Motion**. Open a photo, use the current result, or select **Load example** for the chosen mode. **Deblur image** saves a same-size PNG in History and opens the before-and-after comparison.
+
+Deblur runs locally on an NVIDIA GPU when available and supports images up to 64 megapixels. Install CIDAUT's DeMoE model and official examples with `Install.bat -IncludeDeMoE`. [DeMoE model and non-commercial license](https://huggingface.co/Cidaut/DeMoE)
 
 ---
 

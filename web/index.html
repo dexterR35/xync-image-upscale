@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Xync-image-upscale</title>
-  <link rel="stylesheet" href="/assets/style.css?v=12">
-  <script defer src="/assets/components.js?v=10"></script>
-  <script defer src="/assets/studio.js?v=12"></script>
+  <link rel="stylesheet" href="/assets/style.css?v=14">
+  <script defer src="/assets/components.js?v=14"></script>
+  <script defer src="/assets/studio.js?v=14"></script>
   <script defer src="/assets/analytics.js?v=9"></script>
 </head>
 <body>
@@ -31,6 +31,10 @@
     <form class="settings" id="settings" aria-labelledby="settings-title">
       <h2 id="settings-title" class="visually-hidden">Settings</h2>
       <div class="fields">
+        <div class="pill sidebar-tools" role="group" aria-label="Image tools">
+          <button type="button" id="tool-upscale" aria-pressed="true">Upscale</button>
+          <button type="button" id="tool-deblur" aria-pressed="false">Deblur</button>
+        </div>
         <section class="card">
           <div class="card-title"><span class="step">1</span>Source</div>
           <input class="visually-hidden" type="file" id="image-file" accept="image/png,image/jpeg,image/webp">
@@ -40,7 +44,7 @@
           </label>
         </section>
 
-        <fieldset class="card">
+        <fieldset class="card" data-upscale-only>
           <legend class="card-title"><span class="step">2</span>Scale</legend>
           <div class="segments">
             <label><input type="radio" name="factor" value="1"><span><b>1×</b><small>Enhance</small></span></label>
@@ -50,7 +54,7 @@
           <p id="scale-note" class="hint">Double the image dimensions.</p>
         </fieldset>
 
-        <section class="card">
+        <section class="card" data-upscale-only>
           <div class="card-title"><span class="step">3</span>Creativity</div>
           <div class="quality-presets" role="group" aria-label="Creativity presets">
             <button type="button" data-creativity="2"><i aria-hidden="true">◎</i><span>Faithful</span></button>
@@ -69,7 +73,7 @@
           </div>
         </section>
 
-        <section class="card mask-settings">
+        <section class="card mask-settings" data-upscale-only>
           <label class="switch"><input type="checkbox" id="protect"><span class="track" aria-hidden="true"></span><span>Protect details</span></label>
           <div id="mask-settings" hidden>
             <button type="button" id="edit-mask" aria-pressed="false" disabled>Paint mask</button>
@@ -79,11 +83,48 @@
           </div>
         </section>
 
-        <section class="card">
+        <section class="card" data-upscale-only>
+          <label class="switch"><input type="checkbox" id="upscale-deblur" aria-controls="upscale-deblur-options"><span class="track" aria-hidden="true"></span><span>Deblur with upscale</span></label>
+          <div id="upscale-deblur-options" hidden>
+            <div class="segments deblur-modes" role="group" aria-label="Deblur order">
+              <label><input type="radio" name="upscale-deblur-order" value="before" checked><span><b>Before upscale</b></span></label>
+              <label><input type="radio" name="upscale-deblur-order" value="after"><span><b>After upscale</b></span></label>
+            </div>
+            <p class="hint" id="upscale-deblur-hint">Before is recommended for a blurry source.</p>
+            <label class="row-label" for="upscale-deblur-mode">Blur type</label>
+            <select id="upscale-deblur-mode">
+              <option value="auto">Auto</option>
+              <option value="defocus">Defocus</option>
+              <option value="low_light">Low-Light</option>
+              <option value="global_motion">Global-Motion</option>
+              <option value="synth_global_motion">Synth-Global-Motion</option>
+              <option value="local_motion">Local-Motion</option>
+            </select>
+          </div>
+        </section>
+
+        <section class="card" data-upscale-only>
           <label for="notes" class="row-label">Prompt / notes <span>Optional</span></label>
           <textarea id="notes" rows="3" maxlength="1000" placeholder="Add a note for this upscale…" aria-describedby="notes-help"></textarea>
           <p id="notes-help" class="hint">Saved with the PNG metadata.</p>
         </section>
+
+        <fieldset class="card" id="deblur-settings" hidden>
+          <legend class="card-title">Blur type</legend>
+          <div class="segments deblur-modes">
+            <label><input type="radio" name="blur" value="auto" checked><span><b>Auto</b></span></label>
+            <label><input type="radio" name="blur" value="defocus"><span><b>Defocus</b></span></label>
+            <label><input type="radio" name="blur" value="low_light"><span><b>Low-Light</b></span></label>
+            <label><input type="radio" name="blur" value="global_motion"><span><b>Global-Motion</b></span></label>
+            <label><input type="radio" name="blur" value="synth_global_motion"><span><b>Synth-Global-Motion</b></span></label>
+            <label><input type="radio" name="blur" value="local_motion"><span><b>Local-Motion</b></span></label>
+          </div>
+          <p id="deblur-hint" class="hint"></p>
+          <label class="deblur-input" id="deblur-input" hidden>
+            <input id="deblur-use-result" type="checkbox" checked> Use current result
+          </label>
+          <button id="deblur-example" type="button" class="btn btn--ghost">Load example</button>
+        </fieldset>
 
       </div>
       <div class="submit">
