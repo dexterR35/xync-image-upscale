@@ -17,7 +17,7 @@
 
 ---
 
-## 👋 What is this?
+## 👋 About
 
 Xync-image-upscale is a small app that opens in your browser. You drop in an image, choose how much bigger you want it, and an AI model rebuilds it at the new size with real detail: sharper faces, cleaner textures, readable edges.
 
@@ -45,9 +45,6 @@ That's it. The rest of this page explains each step in more detail.
 | **Graphics card** | NVIDIA with 12 GB memory (e.g. RTX 3080 Ti) | NVIDIA with 16–24 GB (e.g. RTX 4090, 5060 Ti 16 GB) |
 | **Memory (RAM)** | 16 GB | 32–64 GB for very large 4× images |
 | **Free disk space** | about 18 GB to install | plus room for your results |
-
-> [!TIP]
-> Not sure how much memory your graphics card has? Open **Task Manager → Performance → GPU** and look at "Dedicated GPU memory".
 
 ---
 
@@ -140,7 +137,7 @@ Creativity is how much new detail the AI is allowed to invent.
 > If faces or text come out slightly "different", lower the creativity, or switch on **Protect details** and paint over those areas. They then get a gentler setting than the rest of the image.
 
 ### 4. Upscale
-Click **Upscale image**. You'll see the picture rebuild piece by piece, with a progress ring and the time so far. If someone else is already upscaling, you'll see your place in the queue. Changed your mind? Click **Cancel** or press **Esc**.
+Click **Upscale image**. You'll see the picture rebuild piece by piece, with a progress ring and the time so far. If someone else is already upscaling, you'll see your place in the queue. Click **Cancel** or press **Esc** to stop it.
 
 ### 5. Compare and download
 Drag the divider left and right to compare **Original** and **Upscaled**. Scroll to zoom, or press **L** for a magnifier. When you're happy, click **Download PNG**.
@@ -167,15 +164,13 @@ The app remembers your last scale, creativity, and whether History was open.
 
 ---
 
-## ⚙️ About quality
+## ⚙️ Default: super quality
 
-The app always uses the highest-quality way of running the model, so there's nothing to tune:
+Every upscale uses the highest-quality settings:
 
-- the **full-size model**, with no shortcuts that trade quality for speed
-- the image is processed in **tiles** (small squares) one at a time, so even very large images fit in memory
-- neighbouring tiles **overlap by 25%** and are blended together, so you never see seams between them
-
-Want to experiment? The ComfyUI workflow above exposes every setting.
+- Full-size Kandinsky ImageSR 2.0 model (BF16)
+- Reference-quality decoding
+- One tile at a time, 25% tile overlap
 
 ---
 
