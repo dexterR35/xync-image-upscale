@@ -151,6 +151,10 @@ Graphics memory stayed under 13 GB in every test. Full report: [docs/BENCHMARK.m
 |---|---|
 | ![Ballroom close-up before upscaling](docs/screenshots/ballroom-before-closeup.jpg) | ![Red-light portrait before and after](docs/screenshots/compare-red-portrait.jpg) |
 
+**Old photo, 4× (640 × 640 → 2560 × 2560)**
+
+![Old black-and-white photo of vehicles, before and after 4x](docs/screenshots/compare-vehicles.jpg)
+
 ---
 
 ## 📜 Credits
