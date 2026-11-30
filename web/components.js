@@ -94,11 +94,12 @@
   }
 
   function historyTile(item, {current = false, fresh = false, index = 0, onOpen, onDelete} = {}) {
+    const edit = {retouched: "Retouched", restored: "Restored", colorized: "Colorized"}[item.kind];
     const open = el("button", {
       type: "button", class: "history-item" + (current ? " current" : "") + (fresh ? " fresh" : ""),
       dataset: {name: item.name},
       title: `${item.source_name || item.name}\n${item.width} × ${item.height}` + (item.notes ? "\n" + item.notes : ""),
-      "aria-label": `Open ${item.source_name || item.name}, ${item.width} by ${item.height}`,
+      "aria-label": `Open ${edit ? edit + " copy of " : ""}${item.source_name || item.name}, ${item.width} by ${item.height}`,
       onClick: () => onOpen?.(item),
     },
       // Native lazy loading: thumbnails are only fetched as the tile scrolls near view.
@@ -106,7 +107,7 @@
         ? el("img", {src: `/library/${encodeURIComponent(item.name)}/thumbnail`, alt: "", loading: "lazy", decoding: "async",
             onLoad: (e) => e.target.classList.add("loaded"), onError: (e) => e.target.remove()})
         : el("span", {class: "big", text: `${item.width}×${item.height}`}),
-      item.factor ? el("span", {class: "badge", text: item.factor + "×"}) : null,
+      edit || item.factor ? el("span", {class: "badge", text: edit || item.factor + "×"}) : null,
       item.cutout ? el("span", {class: "badge badge-cut", title: "Has a background-removed copy"}, icon("scissors")) : null);
     const remove = button({icon: "trash", variant: "icon danger", title: "Delete permanently",
       class: "btn btn--icon btn--danger history-delete", onClick: (e) => { e.stopPropagation(); onDelete?.(item, li); }});

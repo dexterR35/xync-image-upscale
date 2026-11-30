@@ -13,6 +13,7 @@
     install.ps1                 Normal install. Asks about the optional INT8 model on GPUs under 14 GB.
     install.ps1 -IncludeInt8    Also download the INT8 model without asking.
     install.ps1 -SkipInt8       Never download the INT8 model.
+    install.ps1 -IncludeRSFNet Install the academic and non-commercial RSFNet retouch model.
     install.ps1 -Verify         Also re-check SHA-256 of models that are already present.
     install.ps1 -ComfyDir PATH  Use a different ComfyUI Portable folder (same as UPSCALE_COMFY_DIR).
 #>
@@ -20,6 +21,7 @@ param(
     [string]$ComfyDir = $env:UPSCALE_COMFY_DIR,
     [switch]$IncludeInt8,
     [switch]$SkipInt8,
+    [switch]$IncludeRSFNet,
     [switch]$Verify
 )
 
@@ -52,6 +54,21 @@ $Models = @(
        Sha = "fcc47f8ec15c32a1241acb5254b8a473b4ce4b7c59e4a1d9c5e6b383178e4b49"
        Url = "https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI/resolve/main/kandinsky-imagesr-2.0-int8-convrot.safetensors" }
 )
+$PhotoModels = @(
+    @{ Name = "ddcolor_paper_tiny.onnx"; Size = 121324284
+       Sha = "324c626acebe624c3f10fcdf1ca85f3c1ba9e896f1457b2ad5072237e34b5c87"
+       Url = "https://huggingface.co/ipsilondev/ddcolor-onnx/resolve/main/ddcolor_paper_tiny.onnx" },
+    @{ Name = "face_detection_yunet_2023mar.onnx"; Size = 232589
+       Sha = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+       Url = "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx" }
+)
+if ($IncludeRSFNet) {
+    $PhotoModels += @{
+        Name = "RSFNet_map_fivek_zas.pth"; Size = 64569318
+        Sha = "9d343542ca311fb7eb868fc8c14eb24a76faa91e3eb4f8ae6468dd8de76b8118"
+        Url = "https://huggingface.co/Vicky0522/RSFNet-models/resolve/main/RSFNet_map_fivek_zas.pth"
+    }
+}
 
 function Step($text) { Write-Host ""; Write-Host "== $text" -ForegroundColor Magenta }
 function Ok($text) { Write-Host "   [ok] $text" -ForegroundColor Green }
@@ -106,9 +123,15 @@ $missing = @($modelsToGet | Where-Object {
     $file = Join-Path $ComfyDir "ComfyUI\models\$($_.Folder)\$($_.Name)"
     -not ((Test-Path $file) -and (Get-Item $file).Length -eq $_.Size)
 })
+$modelDirectory = Join-Path $Root ".runtime\models"
+$photoMissing = @($PhotoModels | Where-Object {
+    $file = Join-Path $modelDirectory $_.Name
+    -not ((Test-Path $file) -and (Get-Item $file).Length -eq $_.Size)
+})
 
 [double]$needed = 0
 foreach ($model in $missing) { $needed += $model.Size }
+foreach ($model in $photoMissing) { $needed += $model.Size }
 if ($needComfy) { $needed += 8GB }   # ~2 GB archive + ~6 GB extracted
 $drive = Get-PSDrive -Name ([IO.Path]::GetPathRoot($ComfyDir).Substring(0, 1))
 $free = $drive.Free
@@ -172,10 +195,27 @@ if ($LASTEXITCODE -ne 0 -or -not $kitchen -or [version]($kitchen -replace '[^0-9
 }
 Ok "comfy-kitchen $(& $Python -c "import importlib.metadata as m; print(m.version('comfy-kitchen'))")"
 
+& $Python -s -c "import importlib.util as u; raise SystemExit(0 if u.find_spec('onnxruntime') else 1)"
+if ($LASTEXITCODE -ne 0) {
+    Info "Installing ONNX Runtime for DDColor..."
+    & $Python -s -m pip install --no-warn-script-location onnxruntime
+    if ($LASTEXITCODE -ne 0) { Fail "Could not install ONNX Runtime." }
+}
+& $Python -s -c "import importlib.util as u; raise SystemExit(0 if u.find_spec('cv2') else 1)"
+if ($LASTEXITCODE -ne 0) {
+    Info "Installing OpenCV for photo editing..."
+    & $Python -s -m pip install --no-warn-script-location opencv-python-headless
+    if ($LASTEXITCODE -ne 0) { Fail "Could not install OpenCV." }
+}
+
 # ---------- 4. Models ----------
 Step "Models"
-foreach ($model in $modelsToGet) {
-    $file = Join-Path $ComfyDir "ComfyUI\models\$($model.Folder)\$($model.Name)"
+foreach ($model in ($modelsToGet + $PhotoModels)) {
+    $file = if ($model.Folder) {
+        Join-Path $ComfyDir "ComfyUI\models\$($model.Folder)\$($model.Name)"
+    } else {
+        Join-Path $modelDirectory $model.Name
+    }
     $present = (Test-Path $file) -and (Get-Item $file).Length -eq $model.Size
     if ($present -and -not $Verify) { Ok "$($model.Name) (already present)"; continue }
     if ($present -and (Test-Hash $file $model.Sha)) { Ok "$($model.Name) (verified)"; continue }

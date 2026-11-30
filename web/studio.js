@@ -700,14 +700,14 @@ function updateLoupe(event) {
   loupe.style.backgroundSize = `${view.width * loupePower}px ${view.height * loupePower}px`;
   loupe.style.backgroundPosition = `${size / 2 - ix * loupePower}px ${size / 2 - iy * loupePower}px`;
   const native = Math.round(view.width * loupePower / image.naturalWidth * 100);
-  byId("loupe-label").textContent = (image === result ? "Upscaled" : "Original") + " · " + native + "%";
+  byId("loupe-label").textContent = (image === result ? result.alt : original.alt) + " · " + native + "%";
 }
 
 loupeToggle.addEventListener("click", () => setLoupe(!loupeOn));
 dropzone.addEventListener("pointermove", updateLoupe);
 dropzone.addEventListener("pointerleave", () => { loupe.hidden = true; });
 document.addEventListener("keydown", (event) => {
-  if (event.target.closest("input, textarea, select") || event.ctrlKey || event.metaKey) return;
+  if (event.target.closest("input, textarea, select, dialog") || event.ctrlKey || event.metaKey) return;
   if (event.key === "l" || event.key === "L") setLoupe(!loupeOn);
   if (event.key === "f" || event.key === "F") resetZoom();
   if (event.key === "Escape" && loupeOn) setLoupe(false);
@@ -782,7 +782,7 @@ function renderHistory(items, {append = false, freshName} = {}) {
   const tiles = items.map((item, i) => historyTile(item, i, item.name === freshName));
   if (append) historyList.append(...tiles);
   else historyList.replaceChildren(...tiles);
-  if (!append && !items.length) historyList.append(UI.el("li", {class: "history-empty", text: "No upscales yet"}));
+  if (!append && !items.length) historyList.append(UI.el("li", {class: "history-empty", text: "No saved images yet"}));
 }
 
 async function loadHistory(reset = true, freshName) {
@@ -832,7 +832,7 @@ function markCurrent() {
   }
 }
 
-async function openAsset(item) {
+async function openAsset(item, message) {
   if (busy) return;
   const url = "/library/" + encodeURIComponent(item.name);
   currentAsset = item.name;
@@ -846,6 +846,7 @@ async function openAsset(item) {
       // Older upscales did not record the original filename; name them after the upscale instead.
       const name = item.source_name || item.name.replace(/_\.png$/, "") + " · source";
       await chooseImage(new File([blob], name, {type: blob.type}));
+      setMaskEditing(false);
       uploadedImage = item.source;
     } catch {
       item = {...item, source: null};
@@ -859,8 +860,9 @@ async function openAsset(item) {
     byId("file-name").textContent = item.name;
     download.hidden = false;
     download.href = url + "?download=1";
-    setShown(item.name, url, item.cutout, "original");
-    statusText.textContent = "Source image unavailable";
+    setShown(item.name, url, item.cutout, "original", item.kind);
+    original.decode().then(() => recommendRestoration(original, url)).catch(() => {});
+    statusText.textContent = message || "Source image unavailable";
     updateControls();
     return;
   }
@@ -871,12 +873,13 @@ async function openAsset(item) {
   try {
     await result.decode();
     showResult(url);
-    setShown(item.name, url, item.cutout, "result");
+    setShown(item.name, url, item.cutout, "result", item.kind);
+    if (message) split.value = "0";
     revealResult();
-    statusText.textContent = item.name;
+    statusText.textContent = message || item.name;
   } catch {
     showResult(url, false);
-    setShown(item.name, url, item.cutout, null);
+    setShown(item.name, url, item.cutout, null, item.kind);
     statusText.textContent = "Too large to preview. Download it instead.";
   }
   updateControls();
@@ -939,11 +942,15 @@ loadHistory();
 checkEngine();
 
 /* ---------- Background removal (BiRefNet) ---------- */
-function setShown(name, url, cutoutName, target) {
+function setShown(name, url, cutoutName, target, kind = "upscale") {
   shown = {name, url, target, cut: false,
     cutoutUrl: cutoutName ? "/library/" + encodeURIComponent(cutoutName) : null};
   original.classList.remove("cutout");
   result.classList.remove("cutout");
+  const label = {retouched: "Retouched", restored: "Restored", colorized: "Colorized"}[kind] || "Upscaled";
+  byId("compare-labels").lastElementChild.textContent = label;
+  result.alt = label + " image";
+  if (target === "result") recommendRestoration(kind === "upscale" ? original : result, url);
   updateBgTools();
 }
 
@@ -952,7 +959,13 @@ function updateBgTools() {
   const bgTools = byId("bg-tools");
   const bgRemove = byId("bg-remove");
   bgTools.hidden = !shown || busy || editingMask;
+  byId("photo-tools").hidden = bgTools.hidden;
   if (bgTools.hidden) return;
+  const restore = byId("photo-restore");
+  restore.disabled = bgBusy;
+  restore.classList.toggle("recommended", Boolean(shown.monochrome));
+  restore.title = shown.monochrome ? "Recommended for this black-and-white photo" : "";
+  byId("photo-retouch").disabled = bgBusy;
   byId("bg-toggle").hidden = !shown.cutoutUrl;
   bgRemove.hidden = Boolean(shown.cutoutUrl);
   bgRemove.disabled = bgBusy || !ready;
@@ -1003,6 +1016,7 @@ async function removeBackground() {
       await showCutout(true);
       statusText.textContent = "Background removed";
     }
+    loadHistory();
   } catch (error) {
     statusText.textContent = error.message;
   } finally {
@@ -1015,3 +1029,347 @@ async function removeBackground() {
 byId("bg-remove").addEventListener("click", removeBackground);
 byId("bg-keep").addEventListener("click", () => showCutout(false));
 byId("bg-cut").addEventListener("click", () => showCutout(true));
+
+function recommendRestoration(image, url) {
+  if (shown?.url !== url || !image.naturalWidth) return;
+  const sample = document.createElement("canvas");
+  sample.width = sample.height = 96;
+  const context = sample.getContext("2d");
+  context.drawImage(image, 0, 0, 96, 96);
+  const pixels = context.getImageData(0, 0, 96, 96).data;
+  let visible = 0;
+  let grey = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3] <= 32) continue;
+    visible++;
+    const [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]];
+    if (Math.max(r, g, b) - Math.min(r, g, b) <= 16) grey++;
+  }
+  shown.monochrome = visible > 0 && grey / visible >= 0.97;
+  updateBgTools();
+}
+
+/* ---------- Photo editor ---------- */
+const photoEditor = byId("photo-editor");
+const photoBefore = byId("photo-before");
+const photoAfter = byId("photo-after");
+const photoFrame = byId("photo-frame");
+const photoStage = byId("photo-stage");
+const photoDivider = byId("photo-divider");
+const photoZoomIn = byId("photo-zoom-in");
+const photoZoomOut = byId("photo-zoom-out");
+const photoNative = byId("photo-zoom-native");
+const photoStatus = byId("photo-status");
+const photoSave = byId("photo-save");
+const photoAuto = byId("photo-auto");
+const photoClose = byId("photo-close");
+const photoRegions = byId("photo-regions");
+const restoreModes = [...photoEditor.querySelectorAll('[name="restore-mode"]')];
+let photoEdit;
+let photoTimer;
+let photoRequest;
+let photoUrl;
+let photoLocked = false;
+let photoView;
+let photoDrag;
+
+function photoSetting(id, label, min, max, parent, colorOnly = false) {
+  const attributes = {min, max, step: 1, value: 0};
+  const range = UI.el("input", {...attributes, id, type: "range"});
+  const number = UI.el("input", {...attributes, type: "number", "aria-label": label + " value"});
+  const row = UI.el("div", {class: "photo-setting"}, UI.el("label", {for: id, text: label}), number, range);
+  if (colorOnly) row.dataset.colorOnly = "";
+  parent.prepend(row);
+  const set = (value) => {
+    range.value = clamp(Math.round(value), min, max);
+    number.value = range.value;
+    fillRange(range);
+  };
+  const change = (value, clampValue) => {
+    if (!Number.isFinite(value) || (!clampValue && (value < min || value > max))) return;
+    set(value);
+    photoRegions.checked = false;
+    updatePhotoSettings();
+    schedulePhotoPreview();
+  };
+  range.addEventListener("input", () => change(range.valueAsNumber, true));
+  number.addEventListener("input", () => change(number.valueAsNumber, false));
+  number.addEventListener("change", () => {
+    const value = Number.isFinite(number.valueAsNumber) ? number.valueAsNumber : range.valueAsNumber;
+    if (value !== range.valueAsNumber) change(value, true);
+    else number.value = range.value;
+  });
+  number.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") number.blur();
+  });
+  return {set, value: () => range.valueAsNumber};
+}
+
+const strength = photoSetting("photo-strength", "Auto retouch strength", 0, 100, byId("photo-auto-settings"));
+const restoreInputs = byId("photo-restoration-inputs");
+const color = photoSetting("photo-color", "Color intensity", 0, 150, restoreInputs, true);
+const cleanup = photoSetting("photo-cleanup", "Scan cleanup", 0, 100, restoreInputs);
+const adjustments = byId("photo-sliders");
+const sliders = new Map(
+  ["Warmth", "Saturation", "Highlights", "Shadows", "Contrast", "Exposure"].map((label) => {
+    const key = label.toLowerCase();
+    return [key, photoSetting("photo-" + key, label, -100, 100, adjustments, ["warmth", "saturation"].includes(key))];
+  })
+);
+const faceColor = photoSetting("photo-face-color", "Face color", 0, 100, adjustments, true);
+
+function resetPhotoSettings() {
+  for (const slider of sliders.values()) slider.set(0);
+  strength.set(0);
+  byId("photo-auto-settings").hidden = true;
+  photoRegions.checked = false;
+  cleanup.set(45);
+  color.set(100);
+  faceColor.set(photoEdit.restoring ? 65 : 0);
+  updatePhotoSettings();
+}
+
+function updatePhotoSettings() {
+  const monochrome = photoEdit.restoring && !restoreModes[0].checked;
+  byId("photo-color").closest(".photo-setting").hidden = monochrome;
+  for (const row of adjustments.querySelectorAll("[data-color-only]")) {
+    row.hidden = monochrome || (photoEdit.restoring && color.value() === 0);
+  }
+  byId("photo-after-label").textContent = photoEdit.restoring
+    ? monochrome ? "Restored" : "Colorized"
+    : photoRegions.checked ? "Adjustment regions" : "Retouched";
+}
+
+function drawPhotoCanvas() {
+  if (!photoEdit || !photoEditor.open || !photoBefore.naturalWidth) return;
+  const canvasWidth = photoFrame.clientWidth;
+  const canvasHeight = photoFrame.clientHeight;
+  if (!canvasWidth || !canvasHeight) return;
+  const fit = Math.min(canvasWidth / photoBefore.naturalWidth, canvasHeight / photoBefore.naturalHeight);
+  const fitWidth = photoBefore.naturalWidth * fit;
+  const nativeWidth = photoUrl ? photoAfter.naturalWidth || photoBefore.naturalWidth : photoBefore.naturalWidth;
+  const nativeZoom = nativeWidth / fitWidth;
+  const minZoom = Math.min(nativeZoom, 1);
+  const maxZoom = Math.max(nativeZoom, 16);
+  photoEdit.zoom = clamp(photoEdit.zoom, minZoom, maxZoom);
+  const width = fitWidth * photoEdit.zoom;
+  const height = photoBefore.naturalHeight * fit * photoEdit.zoom;
+  const limitX = Math.max(0, (width - canvasWidth) / 2);
+  const limitY = Math.max(0, (height - canvasHeight) / 2);
+  photoEdit.panX = clamp(photoEdit.panX, -limitX, limitX);
+  photoEdit.panY = clamp(photoEdit.panY, -limitY, limitY);
+  const left = (canvasWidth - width) / 2 + photoEdit.panX;
+  const top = (canvasHeight - height) / 2 + photoEdit.panY;
+  const visibleLeft = Math.max(0, left);
+  const visibleTop = Math.max(0, top);
+  const visibleWidth = Math.min(canvasWidth, left + width) - visibleLeft;
+  const visibleHeight = Math.min(canvasHeight, top + height) - visibleTop;
+  photoView = {canvasWidth, canvasHeight, visibleLeft, visibleWidth, minZoom, maxZoom, nativeZoom};
+  Object.assign(photoStage.style, {width: width + "px", height: height + "px", left: left + "px", top: top + "px"});
+  photoFrame.classList.toggle("can-pan", limitX > 0.5 || limitY > 0.5);
+  byId("photo-zoom-level").value = photoEdit.zoom === 1 ? "Fit" : Math.round(width / nativeWidth * 100) + "%";
+  photoZoomIn.disabled = photoLocked || photoEdit.zoom >= maxZoom;
+  photoZoomOut.disabled = photoLocked || photoEdit.zoom <= minZoom;
+  photoNative.disabled = photoLocked;
+  const splitX = visibleLeft + visibleWidth * photoEdit.split / 100;
+  photoStage.style.setProperty("--split", splitX - left + "px");
+  Object.assign(photoDivider.style, {left: splitX + "px", top: visibleTop + "px", height: visibleHeight + "px"});
+  photoDivider.setAttribute("aria-valuenow", Math.round(photoEdit.split));
+}
+
+function zoomPhoto(value, x = photoView.canvasWidth / 2, y = photoView.canvasHeight / 2) {
+  const next = clamp(value, photoView.minZoom, photoView.maxZoom);
+  const ratio = next / photoEdit.zoom;
+  photoEdit.panX = photoEdit.panX * ratio + (x - photoView.canvasWidth / 2) * (1 - ratio);
+  photoEdit.panY = photoEdit.panY * ratio + (y - photoView.canvasHeight / 2) * (1 - ratio);
+  photoEdit.zoom = next;
+  drawPhotoCanvas();
+}
+
+function openPhotoEditor(restoring) {
+  if (!shown || busy || bgBusy) return;
+  const cut = !restoring && shown.cut;
+  photoEdit = {asset: shown, restoring, base: cut ? shown.cutoutUrl : shown.url, split: 50, zoom: 1, panX: 0, panY: 0};
+  photoStage.classList.toggle("transparent", cut);
+  photoBefore.src = photoEdit.base;
+  byId("photo-title").textContent = restoring ? "Restore old photo" : "Retouch photo";
+  byId("photo-before-label").textContent = shown.name.startsWith("Upscale_") && !cut ? "Upscaled" : "Before";
+  byId("retouch-settings").hidden = restoring;
+  byId("restore-settings").hidden = !restoring;
+  restoreModes[0].checked = true;
+  resetPhotoSettings();
+  photoAfter.hidden = photoDivider.hidden = byId("photo-labels").hidden = true;
+  photoStage.classList.remove("comparing");
+  photoStatus.textContent = "";
+  photoEditor.showModal();
+  drawPhotoCanvas();
+  schedulePhotoPreview(0);
+}
+
+function requestPhoto(edit, preview) {
+  const mode = edit.restoring ? restoreModes.find((radio) => radio.checked).value :
+    preview && photoRegions.checked ? "regions" : "retouch";
+  const settings = Object.fromEntries([...sliders].map(([key, slider]) => [key, slider.value()]));
+  return fetch(edit.asset.url + "/photo", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({mode, preview, settings, strength: strength.value(),
+      face_color: faceColor.value(), cleanup: cleanup.value(), color_intensity: color.value(),
+      base: decodeURIComponent(edit.base.split("/").pop())}),
+    signal: preview ? photoRequest.signal : undefined,
+  }).then(async (response) => {
+    if (!response.ok) throw new Error((await response.text()) || "Could not edit this photo.");
+    return preview ? response.blob() : response.json();
+  });
+}
+
+function clearPhotoPreviewRequest() {
+  clearTimeout(photoTimer);
+  photoRequest?.abort();
+}
+
+function schedulePhotoPreview(delay = 200) {
+  clearPhotoPreviewRequest();
+  const controller = photoRequest = new AbortController();
+  photoStatus.textContent = "Updating preview…";
+  photoTimer = setTimeout(async () => {
+    try {
+      const blob = await requestPhoto(photoEdit, true);
+      if (controller.signal.aborted) return;
+      const next = URL.createObjectURL(blob);
+      const image = new Image();
+      image.src = next;
+      try {
+        await image.decode();
+      } catch {
+        URL.revokeObjectURL(next);
+        throw new Error("The edited preview could not be displayed.");
+      }
+      if (controller.signal.aborted) {
+        URL.revokeObjectURL(next);
+        return;
+      }
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+      photoUrl = next;
+      photoAfter.src = next;
+      photoAfter.hidden = photoDivider.hidden = byId("photo-labels").hidden = false;
+      photoStage.classList.add("comparing");
+      drawPhotoCanvas();
+      photoStatus.textContent = "";
+    } catch (error) {
+      if (!controller.signal.aborted) photoStatus.textContent = error.message;
+    }
+  }, delay);
+}
+
+function lockPhotoEditor(value) {
+  photoLocked = value;
+  for (const control of photoEditor.querySelectorAll("button, input")) control.disabled = value;
+  drawPhotoCanvas();
+}
+
+photoAuto.addEventListener("click", () => {
+  strength.set(100);
+  byId("photo-auto-settings").hidden = false;
+  photoRegions.checked = false;
+  updatePhotoSettings();
+  schedulePhotoPreview(0);
+});
+
+photoSave.addEventListener("click", async () => {
+  clearPhotoPreviewRequest();
+  lockPhotoEditor(true);
+  photoStatus.textContent = "Saving full-size photo…";
+  try {
+    const item = await requestPhoto(photoEdit, false);
+    photoEditor.close();
+    await openAsset(item, {retouched: "Retouched photo saved", restored: "Restored photo saved",
+      colorized: "Colorized photo saved"}[item.kind]);
+    loadHistory(true, item.name);
+  } catch (error) {
+    photoStatus.textContent = error.message;
+  } finally {
+    lockPhotoEditor(false);
+  }
+});
+
+photoEditor.addEventListener("cancel", (event) => {
+  if (photoLocked) event.preventDefault();
+});
+photoEditor.addEventListener("close", () => {
+  clearPhotoPreviewRequest();
+  photoEdit = undefined;
+  photoBefore.removeAttribute("src");
+  photoAfter.removeAttribute("src");
+  if (photoUrl) URL.revokeObjectURL(photoUrl);
+  photoUrl = undefined;
+  photoView = photoDrag = undefined;
+});
+photoClose.addEventListener("click", () => photoEditor.close());
+byId("photo-reset").addEventListener("click", () => {
+  resetPhotoSettings();
+  schedulePhotoPreview(0);
+});
+photoRegions.addEventListener("change", () => {
+  updatePhotoSettings();
+  schedulePhotoPreview(0);
+});
+for (const mode of restoreModes) mode.addEventListener("change", () => {
+  updatePhotoSettings();
+  schedulePhotoPreview(0);
+});
+new ResizeObserver(drawPhotoCanvas).observe(photoFrame);
+photoBefore.addEventListener("load", drawPhotoCanvas);
+photoAfter.addEventListener("load", drawPhotoCanvas);
+photoZoomIn.addEventListener("click", () => photoView && zoomPhoto(photoEdit.zoom * 1.25));
+photoZoomOut.addEventListener("click", () => photoView && zoomPhoto(photoEdit.zoom / 1.25));
+photoNative.addEventListener("click", () => photoView && zoomPhoto(photoView.nativeZoom));
+byId("photo-zoom-fit").addEventListener("click", () => {
+  Object.assign(photoEdit, {zoom: 1, panX: 0, panY: 0});
+  drawPhotoCanvas();
+});
+photoFrame.addEventListener("wheel", (event) => {
+  if (!photoView) return;
+  event.preventDefault();
+  const {left, top} = photoFrame.getBoundingClientRect();
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? photoView.canvasHeight : 1;
+  zoomPhoto(photoEdit.zoom * Math.exp(clamp(-event.deltaY * unit * 0.002, -1, 1)),
+    event.clientX - left - photoFrame.clientLeft, event.clientY - top - photoFrame.clientTop);
+}, {passive: false});
+photoFrame.addEventListener("pointerdown", (event) => {
+  if (!photoView || photoDrag || event.button !== 0) return;
+  const movingDivider = photoDivider.contains(event.target);
+  if (!movingDivider && !photoFrame.classList.contains("can-pan")) return;
+  if (movingDivider) photoDivider.focus();
+  event.preventDefault();
+  photoDrag = {id: event.pointerId, x: event.clientX, y: event.clientY, movingDivider};
+  photoFrame.classList.toggle("panning", !movingDivider);
+  photoFrame.setPointerCapture(event.pointerId);
+});
+photoFrame.addEventListener("pointermove", (event) => {
+  if (photoDrag?.id !== event.pointerId) return;
+  if (photoDrag.movingDivider) {
+    const x = event.clientX - photoFrame.getBoundingClientRect().left - photoFrame.clientLeft;
+    photoEdit.split = clamp((x - photoView.visibleLeft) / photoView.visibleWidth * 100, 0, 100);
+  } else {
+    photoEdit.panX += event.clientX - photoDrag.x;
+    photoEdit.panY += event.clientY - photoDrag.y;
+  }
+  photoDrag.x = event.clientX;
+  photoDrag.y = event.clientY;
+  drawPhotoCanvas();
+});
+photoFrame.addEventListener("lostpointercapture", (event) => {
+  if (photoDrag?.id !== event.pointerId) return;
+  photoDrag = undefined;
+  photoFrame.classList.remove("panning");
+});
+photoDivider.addEventListener("keydown", (event) => {
+  const delta = {ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5, Home: -100, End: 100}[event.key];
+  if (delta === undefined) return;
+  event.preventDefault();
+  photoEdit.split = clamp(photoEdit.split + delta, 0, 100);
+  drawPhotoCanvas();
+});
+byId("photo-restore").addEventListener("click", () => openPhotoEditor(true));
+byId("photo-retouch").addEventListener("click", () => openPhotoEditor(false));

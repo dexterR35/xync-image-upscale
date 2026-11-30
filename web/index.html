@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Xync-image-upscale</title>
-  <link rel="stylesheet" href="/assets/style.css?v=9">
-  <script defer src="/assets/components.js?v=9"></script>
-  <script defer src="/assets/studio.js?v=9"></script>
+  <link rel="stylesheet" href="/assets/style.css?v=12">
+  <script defer src="/assets/components.js?v=10"></script>
+  <script defer src="/assets/studio.js?v=12"></script>
   <script defer src="/assets/analytics.js?v=9"></script>
 </head>
 <body>
@@ -159,6 +159,10 @@
               <button type="button" id="bg-cut" aria-pressed="false">Removed</button>
             </div>
           </div>
+          <div id="photo-tools" class="pill photo-tools" role="group" aria-label="Photo edits" hidden>
+            <button type="button" id="photo-restore">Restore old photo</button>
+            <button type="button" id="photo-retouch">Retouch</button>
+          </div>
           <div class="pill">
             <div class="preview-tools" role="group" aria-label="Preview zoom">
               <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
@@ -191,6 +195,64 @@
       </div>
     </aside>
   </main>
+  <dialog id="photo-editor" class="photo-editor" aria-labelledby="photo-title">
+    <div class="modal-head">
+      <h2 id="photo-title">Retouch photo</h2>
+      <button type="button" id="photo-close" class="btn btn--ghost">Close</button>
+    </div>
+    <div class="photo-body">
+      <div class="photo-display">
+        <div id="photo-frame" class="photo-frame">
+          <div id="photo-stage">
+            <img id="photo-before" alt="Upscaled photo before editing" draggable="false">
+            <img id="photo-after" alt="Edited preview" draggable="false" hidden>
+          </div>
+          <div id="photo-divider" role="slider" tabindex="0" aria-label="Before and after divider"
+            aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" hidden>
+            <span><i data-icon="arrows"></i></span>
+          </div>
+          <div id="photo-labels" class="photo-labels" hidden>
+            <span id="photo-before-label">Upscaled</span><span id="photo-after-label">After</span>
+          </div>
+        </div>
+        <div class="pill photo-zoom" role="group" aria-label="Photo preview controls">
+          <button type="button" id="photo-zoom-out" aria-label="Zoom out">−</button>
+          <output id="photo-zoom-level" aria-label="Preview magnification">Fit</output>
+          <button type="button" id="photo-zoom-in" aria-label="Zoom in">+</button>
+          <span class="sep" aria-hidden="true"></span>
+          <button type="button" id="photo-zoom-fit" aria-label="Fit photo to canvas">Fit</button>
+          <button type="button" id="photo-zoom-native" aria-label="Actual preview pixels">1:1</button>
+        </div>
+      </div>
+      <div class="photo-panel">
+        <div class="photo-settings">
+          <fieldset id="restore-settings" class="photo-settings" hidden>
+            <legend>Restore mode</legend>
+            <div class="restore-modes">
+              <label><input type="radio" name="restore-mode" value="colorized" checked><span>Add color</span></label>
+              <label><input type="radio" name="restore-mode" value="restored"><span>Black and white</span></label>
+            </div>
+            <div id="photo-restoration-inputs" class="photo-settings"></div>
+          </fieldset>
+          <div id="retouch-settings" class="photo-settings">
+            <button type="button" id="photo-auto" class="btn">Auto retouch · RSFNet</button>
+            <div id="photo-auto-settings" class="photo-settings" hidden>
+              <label><input id="photo-regions" type="checkbox"> Show adjustment regions</label>
+            </div>
+          </div>
+          <div class="photo-actions">
+            <h3>Adjustments</h3>
+            <button type="button" id="photo-reset" class="btn btn--ghost">Reset</button>
+          </div>
+          <div id="photo-sliders" class="photo-settings"></div>
+        </div>
+        <div class="photo-footer">
+          <p id="photo-status" role="status"></p>
+          <button type="button" id="photo-save" class="btn btn--accent">Save to History</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
   <div id="server-stopped" class="server-stopped" role="alert" hidden>
     <div class="card">
       <h2>Server stopped</h2>

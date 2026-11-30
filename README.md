@@ -126,6 +126,13 @@ Drag the divider left and right to compare **Original** and **Upscaled**. Scroll
 ### 6. Remove the background (optional)
 Click **Remove background** under the image. The app cuts out the subject and shows it on a checkerboard, which means transparent. Switch **Background: Keep / Removed** to compare, and Download saves whichever one is showing.
 
+### 7. Restore or retouch a photo (optional)
+
+- **Restore old photo** is highlighted for likely black-and-white photos. Choose **Keep black and white** for contrast and scan-noise cleanup, or **Add color with DDColor** for estimated colors. Run `Install.bat` if the color model is missing. [DDColor examples](https://github.com/piddnad/DDColor)
+- **Retouch** opens an editor with exposure, contrast, saturation, warmth, shadows, and highlights. **Auto retouch · RSFNet** applies the suggested adjustments. You can change their strength, see where the model applies the filters, and fine-tune the result. Install the academic and non-commercial RSFNet checkpoint with `Install.bat -IncludeRSFNet`. [RSFNet terms and setup](https://github.com/Vicky0522/RSFNet) · [Paper examples](https://arxiv.org/html/2303.08682#A3)
+
+Restoration starts from the selected upscale. Adjust **Scan cleanup**, **Color intensity**, and **Face color**, or use the tone controls to fine-tune the result. DDColor starts with **Face color** at 65%. On an already colorized photo, open **Retouch** for the same face control. Drag the divider to compare, scroll or use **−** and **+** to zoom, and drag the image to pan. **Save to History** adds a full-size PNG as a new entry. The editor supports up to 64 megapixels.
+
 ---
 
 ## 🧪 Tested PC

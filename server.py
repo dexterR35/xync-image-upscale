@@ -2,6 +2,7 @@ import asyncio
 from functools import lru_cache
 import io
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,11 @@ from PIL import Image, PngImagePlugin, UnidentifiedImageError
 
 
 ROOT = Path(__file__).resolve().parent
+# ComfyUI's embedded Python omits the script directory from its import path.
+sys.path.insert(0, str(ROOT))
+import photo_edits
+import rsfnet
+
 COMFY = Path(sys.executable).resolve().parents[1]
 PORT = 8012
 ENGINE_PORT = 8191
@@ -33,10 +39,13 @@ INPUT = ROOT / "input"
 OUTPUT = ROOT / "output"
 FORMATS = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}
 MAX_UPLOAD = 100 * 1024 * 1024
-ASSET_NAME = re.compile(r"Upscale_\d+_\.png")
-# Background-removed copies are saved beside their upscale as Upscale_00030_cutout_00001_.png.
-CUTOUT_NAME = re.compile(r"Upscale_(\d+)_cutout_\d+_\.png")
+EDIT_STEM = r"(?:Retouched|Restored|Colorized)_[0-9a-f]{32}"
+ASSET_NAME = re.compile(rf"(?:Upscale_\d+_|{EDIT_STEM})\.png")
+CUTOUT_NAME = re.compile(rf"(?:Upscale_\d+|{EDIT_STEM})_cutout_\d+_\.png")
 BG_MODEL = "birefnet.safetensors"
+COLOR_MODEL = ROOT / ".runtime" / "models" / "ddcolor_paper_tiny.onnx"
+FACE_MODEL = ROOT / ".runtime" / "models" / "face_detection_yunet_2023mar.onnx"
+RETOUCH_MODEL = ROOT / ".runtime" / "models" / "RSFNet_map_fivek_zas.pth"
 # Local usage analytics: one JSON line per finished job. Never leaves this PC.
 ANALYTICS = ROOT / "analytics.jsonl"
 INPUT_NAME = re.compile(r"[0-9a-f]{32}\.(jpg|png|webp)")
@@ -511,6 +520,7 @@ def asset_info(path):
         source, factor, creativity, notes, source_name = None, None, None, "", ""
     return {
         "name": path.name, "width": width, "height": height,
+        "kind": path.stem.split("_", 1)[0].lower(),
         "thumbnail": width * height <= THUMBNAIL_PIXELS,
         "source": source if local_file(INPUT, source, INPUT_NAME) else None,
         "factor": factor if factor in ("1", "2", "4") else None,
@@ -528,8 +538,14 @@ def latest_cutout(path):
 
 def read_library(offset):
     files = (local_file(OUTPUT, path.name, ASSET_NAME) for path in OUTPUT.iterdir())
-    ordered = sorted((path for path in files if path),
-                     key=lambda path: int(path.stem.split("_")[1]), reverse=True)
+    entries = []
+    for path in files:
+        if path:
+            try:
+                entries.append((path.stat().st_mtime_ns, path.name, path))
+            except FileNotFoundError:
+                pass
+    ordered = [path for _, _, path in sorted(entries, reverse=True)]
     page = ordered[offset:offset + PAGE_SIZE]
     return {"items": [item for path in page if (item := asset_info(path))],
             "next": offset + PAGE_SIZE if offset + PAGE_SIZE < len(ordered) else None}
@@ -587,7 +603,7 @@ def remove_asset(path):
     for target in targets:
         target.unlink(missing_ok=True)
     if source:
-        others = (local_file(OUTPUT, p.name, ASSET_NAME) for p in OUTPUT.glob("Upscale_*_.png"))
+        others = (local_file(OUTPUT, p.name, ASSET_NAME) for p in OUTPUT.iterdir())
         if not any(other and (item := asset_info(other)) and item["source"] == source for other in others):
             (INPUT / source).unlink(missing_ok=True)
     asset_thumbnail.cache_clear()
@@ -599,10 +615,117 @@ async def delete_asset(request):
     if path is None:
         raise web.HTTPNotFound()
     try:
-        removed = await asyncio.to_thread(remove_asset, path)
+        async with request.app[STATE]["photo_lock"]:
+            removed = await asyncio.to_thread(remove_asset, path)
     except OSError:
         raise web.HTTPConflict(text="The file is in use. Try again in a moment.")
     return web.json_response({"deleted": removed})
+
+
+def render_photo(path, base, mode, settings, preview, strength, face_color=0, cleanup=45, color_intensity=100):
+    with Image.open(base) as image:
+        if image.width * image.height > THUMBNAIL_PIXELS:
+            raise ValueError("Photo editing supports images up to 64 megapixels.")
+        if preview:
+            image.thumbnail((1440, 1440), Image.Resampling.LANCZOS)
+        if mode in ("retouch", "regions"):
+            edited = image
+            if strength or mode == "regions":
+                edited = rsfnet.render(image, base, RETOUCH_MODEL, strength / 100, regions=mode == "regions")
+        else:
+            edited = photo_edits.restore(image, COLOR_MODEL, mode == "colorized", cleanup, color_intensity)
+        if settings and mode != "regions":
+            if mode == "restored" or (mode == "colorized" and not color_intensity):
+                settings = {key: value for key, value in settings.items() if key not in ("warmth", "saturation")}
+            edited = photo_edits.retouch(edited, settings)
+        if mode == "colorized":
+            face_color *= min(1, color_intensity / 100)
+        if face_color and mode in ("retouch", "colorized"):
+            faces = photo_edits.face_regions(base, base.stat().st_mtime_ns, FACE_MODEL)
+            photo_edits.improve_face_color(edited, faces, face_color / 100)
+        if "A" in image.getbands() or "transparency" in image.info:
+            edited.putalpha(image.convert("RGBA").getchannel("A"))
+        if mode in ("retouch", "regions") and "icc_profile" in image.info:
+            edited.info["icc_profile"] = image.info["icc_profile"]
+    if preview:
+        data = io.BytesIO()
+        edited.save(data, format="PNG", compress_level=1)
+        return data.getvalue()
+    with PngImagePlugin.PngImageFile(path) as source:
+        metadata = PngImagePlugin.PngInfo()
+        for key in ("prompt", "upscale_studio"):
+            if isinstance(source.info.get(key), str):
+                metadata.add_text(key, source.info[key])
+    label = "Retouched" if mode == "retouch" else mode.title()
+    output = OUTPUT / f"{label}_{uuid.uuid4().hex}.png"
+    temporary = output.with_suffix(".part")
+    try:
+        edited.save(temporary, format="PNG", pnginfo=metadata)
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return asset_info(output)
+
+
+async def photo(request):
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise web.HTTPBadRequest(text="Invalid photo edit.")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Invalid photo edit.")
+    mode, preview = payload.get("mode"), payload.get("preview", False)
+    if (mode not in ("retouch", "regions", "restored", "colorized") or type(preview) is not bool
+            or (mode == "regions" and not preview)):
+        raise web.HTTPBadRequest(text="Invalid photo edit.")
+    settings = payload.get("settings", {})
+    if not isinstance(settings, dict) or any(
+        name not in photo_edits.ADJUSTMENTS or type(value) is not int or not -100 <= value <= 100
+        for name, value in settings.items()
+    ):
+        raise web.HTTPBadRequest(text="Invalid retouch settings.")
+    cleanup, color_intensity = payload.get("cleanup", 45), payload.get("color_intensity", 100)
+    if type(cleanup) is not int or not 0 <= cleanup <= 100:
+        raise web.HTTPBadRequest(text="Scan cleanup must be between 0 and 100.")
+    if type(color_intensity) is not int or not 0 <= color_intensity <= 150:
+        raise web.HTTPBadRequest(text="Color intensity must be between 0 and 150.")
+    if mode == "colorized" and color_intensity and not COLOR_MODEL.is_file():
+        raise web.HTTPServiceUnavailable(text="DDColor is missing. Run Install.bat to enable colorization.")
+    strength = payload.get("strength", 0)
+    if type(strength) is not int or not 0 <= strength <= 100:
+        raise web.HTTPBadRequest(text="Invalid RSFNet strength.")
+    face_color = payload.get("face_color", 0)
+    if type(face_color) is not int or not 0 <= face_color <= 100:
+        raise web.HTTPBadRequest(text="Invalid face color strength.")
+    if face_color and (mode == "retouch" or (mode == "colorized" and color_intensity)) and not FACE_MODEL.is_file():
+        raise web.HTTPServiceUnavailable(text="Run Install.bat for face color correction, or set Face color to 0%.")
+    if (mode == "regions" or (mode == "retouch" and strength)) and not RETOUCH_MODEL.is_file():
+        raise web.HTTPServiceUnavailable(text="Run Install.bat -IncludeRSFNet to enable automatic retouch.")
+    async with request.app[STATE]["photo_lock"]:
+        path = local_file(OUTPUT, request.match_info["name"], ASSET_NAME)
+        if path is None:
+            raise web.HTTPNotFound(text="This photo is no longer in History.")
+        base_name = payload.get("base", path.name)
+        base = path
+        if base_name != path.name:
+            base = local_file(OUTPUT, base_name, CUTOUT_NAME)
+            if base is None or not base.name.startswith(path.stem.rstrip("_") + "_cutout_"):
+                raise web.HTTPNotFound(text="This background-removed copy is unavailable.")
+        try:
+            result = await asyncio.to_thread(render_photo, path, base, mode, settings, preview,
+                                             strength, face_color, cleanup, color_intensity)
+        except Image.DecompressionBombError:
+            raise web.HTTPBadRequest(text="Photo editing supports images up to 64 megapixels.")
+        except ValueError as error:
+            raise web.HTTPBadRequest(text=str(error))
+        except ImportError:
+            raise web.HTTPServiceUnavailable(text="Photo editing dependencies are missing. Run Install.bat.")
+        except Exception:
+            logging.exception("Photo edit failed")
+            raise web.HTTPInternalServerError(text="Could not process this photo. See server.err.log.")
+    if preview:
+        return web.Response(body=result, content_type="image/png")
+    return web.json_response(result)
 
 
 async def cutout(request):
@@ -653,6 +776,7 @@ def create_app():
                     web.get("/library", library), web.get("/library/{name}", asset_file),
                     web.get("/library/{name}/{kind:source|thumbnail}", asset_file),
                     web.post("/library/{name}/cutout", cutout),
+                    web.post("/library/{name}/photo", photo),
                     web.delete("/library/{name}", delete_asset),
                     web.post("/shutdown", shutdown),
                     web.get("/analytics", analytics),
@@ -668,7 +792,7 @@ async def run():
 
     app = create_app()
     async with ClientSession(timeout=ClientTimeout(total=15), trust_env=False) as http:
-        state = app[STATE] = {"http": http, "thumbnails": asyncio.Semaphore(2)}
+        state = app[STATE] = {"http": http, "thumbnails": asyncio.Semaphore(2), "photo_lock": asyncio.Lock()}
         runner = web.AppRunner(app)
         await runner.setup()
         try:
