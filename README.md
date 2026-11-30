@@ -121,7 +121,7 @@ Click **Upscale image**. You'll see the picture rebuild piece by piece, with a p
 ### 5. Compare and download
 Drag the divider left and right to compare **Original** and **Upscaled**. Scroll to zoom, or press **L** for a magnifier. When you're happy, click **Download PNG**.
 
-![An illustration before and after](docs/screenshots/compare-illustration.jpg)
+![Black-and-white group photo before and after 4× upscaling](docs/screenshots/compare-group-photo.png)
 
 ### 6. Remove the background (optional)
 Click **Remove background** under the image. The app cuts out the subject and shows it on a checkerboard, which means transparent. Switch **Background: Keep / Removed** to compare, and Download saves whichever one is showing.
@@ -147,9 +147,13 @@ Graphics memory stayed under 13 GB in every test. Full report: [docs/BENCHMARK.m
 
 ## 🖼️ More examples
 
-| Close-up of the original | Red-light portrait |
+**Photographer and camera, 4× (700 × 639 → 2800 × 2556)**
+
+| Original | Upscaled |
 |---|---|
-| ![Ballroom close-up before upscaling](docs/screenshots/ballroom-before-closeup.jpg) | ![Red-light portrait before and after](docs/screenshots/compare-red-portrait.jpg) |
+| ![Photographer and camera before upscaling](docs/screenshots/photographer-before.png) | ![Photographer and camera after 4× upscaling](docs/screenshots/photographer-after.png) |
+
+![Red-light portrait before and after](docs/screenshots/compare-red-portrait.jpg)
 
 **Old photo, 4× (640 × 640 → 2560 × 2560)**
 
