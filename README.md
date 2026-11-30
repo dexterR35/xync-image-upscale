@@ -19,11 +19,7 @@
 
 ## 👋 About
 
-Xync-image-upscale is a small app that opens in your browser. You drop in an image, choose how much bigger you want it, and an AI model rebuilds it at the new size with real detail: sharper faces, cleaner textures, readable edges.
-
-- 🔒 **Private.** Everything runs on your own computer and graphics card. No uploads, no accounts, no internet needed after installing.
-- 🧠 **Powered by Kandinsky ImageSR 2.0**, an AI upscaling model, run by **ComfyUI** quietly in the background.
-- 👥 **Made for teams.** Several people can use it at once; jobs wait in line and everyone sees their place.
+Upscale images 1×, 2× or 4× with AI on your own PC, for design work and print.
 
 ---
 
@@ -71,28 +67,11 @@ Good to know:
 
 ---
 
-## 🧩 Setting up ComfyUI yourself (optional)
+## 🧩 ComfyUI workflows
 
-Only needed if you prefer not to use `Install.bat`, or already have ComfyUI.
-
-1. Download [ComfyUI Portable for NVIDIA](https://github.com/comfyanonymous/ComfyUI/releases) and unzip it next to the `upscale` folder.
-2. Add the [Kandinsky ImageSR 2.0 nodes](https://github.com/NidAll/ComfyUI-Kandinsky-ImageSR2) to `ComfyUI/custom_nodes/`.
-3. Put the three model files in these folders:
-
-```text
-ComfyUI/models/
-├── diffusion_models/  kandinsky-imagesr-2.0-bf16.safetensors   (huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI)
-├── vae/               ae.safetensors                            (huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged)
-└── background_removal/ birefnet.safetensors                     (huggingface.co/Comfy-Org/BiRefNet)
-```
-
-If your ComfyUI folder is somewhere else, set the `UPSCALE_COMFY_DIR` environment variable to its path.
-
-### Use the same pipeline inside ComfyUI
-
-Drag [`workflows/xync-image-upscale.json`](workflows/xync-image-upscale.json) into ComfyUI. It's the exact pipeline the app uses: a 4× upscale with the same quality settings. It also includes a background-removal branch that starts switched off; select those nodes and press **Ctrl+B** to turn it on.
-
-For scripts, there are API versions too: [`xync-image-upscale-api.json`](workflows/xync-image-upscale-api.json) and [`xync-remove-background-api.json`](workflows/xync-remove-background-api.json).
+- [`xync-image-upscale.json`](workflows/xync-image-upscale.json): drag into ComfyUI
+- [`xync-image-upscale-api.json`](workflows/xync-image-upscale-api.json): API format
+- [`xync-remove-background-api.json`](workflows/xync-remove-background-api.json): background removal, API format
 
 ---
 
