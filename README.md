@@ -174,6 +174,23 @@ Every upscale uses the highest-quality settings:
 
 ---
 
+## 🧪 Tested on my PC
+
+**RTX 5060 Ti 16 GB · Ryzen 5 5600 · 64 GB RAM · Windows 10** · all tests passed
+
+| Test | Input | Output | Time | Result |
+|---|---|---|---|---|
+| 1× enhance | 960 × 960 | 960 × 960 | 2 s | ✅ |
+| 2× upscale | 960 × 960 | 1920 × 1920 | 15 s | ✅ |
+| 4× upscale | 704 × 1024 | 2816 × 4096 | 34 s | ✅ |
+| 4× upscale | 941 × 1672 | 3764 × 6688 | 1 min 13 s | ✅ |
+| 4× upscale | 2752 × 1536 | 11008 × 6144 | 3 min 6 s | ✅ |
+| 4× maximum | 5504 × 3072 | 22016 × 12288 (270 MP) | 12 min 29 s | ✅ |
+
+Graphics memory stayed under 13 GB in every test. Full report: [docs/BENCHMARK.md](docs/BENCHMARK.md).
+
+---
+
 ## 🖼️ More examples
 
 | Close-up of the original | Red-light portrait |

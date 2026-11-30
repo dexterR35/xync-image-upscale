@@ -101,17 +101,22 @@ def run_case(label, path, factor):
     started = time.time()
     job = api("/jobs", json.dumps({"image": uploaded, "factor": factor, "creativity": 4,
                                    "notes": "benchmark", "source_name": "benchmark " + path.name}).encode())["id"]
+    running_since = None
     try:
         while True:
             state = api("/jobs/" + job)
+            if state["state"] == "running" and running_since is None:
+                running_since = time.time()  # other people's jobs ahead of ours are not our run time
             if state["state"] in ("complete", "failed", "cancelled"):
                 break
-            time.sleep(1)
+            time.sleep(0.5)
     finally:
         sampler.running = False
-    seconds = time.time() - started
-    row = {"label": label, "factor": factor, "input": f"{in_w}x{in_h}", "seconds": round(seconds, 1),
-           "peak_vram_mb": sampler.peak, "status": state["state"]}
+    finished = time.time()
+    running_since = running_since or started
+    seconds = finished - running_since
+    row = {"label": label, "factor": factor, "input": f"{in_w}x{in_h}", "wait": round(running_since - started, 1),
+           "seconds": round(seconds, 1), "peak_vram_mb": sampler.peak, "status": state["state"]}
     if state["state"] != "complete":
         row["error"] = state.get("message", "")
         return row, None
@@ -172,15 +177,16 @@ def main():
         "- **Settings:** app defaults (full BF16 model, BF16 compute, reference decode, 1 tile at a time, 25% overlap, Creativity 4)",
         f"- **Result:** {len(passed)} of {len(rows)} runs passed (correct output size, not blank)",
         "",
-        "| Test | Input | Output | Time | Speed | Peak VRAM | File | Check |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Test | Input | Output | Queue wait | Run time | Speed | Peak VRAM | File | Check |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         ok = "✅" if r in passed else "❌ " + r.get("error", r["status"])
         lines.append(f"| {r['label']} | {r.get('input', '')} | {r.get('output', '')} ({r.get('out_mp', '')} MP) | "
-                     f"{r.get('seconds', '')} s | {r.get('mp_per_s', '')} MP/s | {r.get('peak_vram_mb', '')} MB | "
+                     f"{r.get('wait', '')} s | {r.get('seconds', '')} s | {r.get('mp_per_s', '')} MP/s | {r.get('peak_vram_mb', '')} MB | "
                      f"{r.get('file_mb', '')} MB | {ok} |")
-    lines += ["", "Time is wall-clock from submit to finished PNG, including saving. The warm-up row includes loading "
+    lines += ["", "Run time is from when the job reached the GPU to the finished PNG, including saving; queue wait is time "
+              "spent behind other people's jobs. The warm-up row includes loading "
               "the 8 GB model; later rows reuse it. Peak VRAM is the whole GPU, including other programs.", ""]
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text("\n".join(lines), encoding="utf-8")
