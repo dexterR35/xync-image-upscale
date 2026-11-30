@@ -2,264 +2,199 @@
 
 # ✖️ Xync-image-upscale
 
-**Local AI image upscaler for design teams, powered by Kandinsky ImageSR 2.0.**
-Upscale 1×, 2× or 4×, compare before and after, remove backgrounds, all on your own NVIDIA GPU. Nothing leaves your PC.
+**Make images bigger and sharper with AI, on your own PC.**
 
-![Kandinsky ImageSR 2.0](https://img.shields.io/badge/model-Kandinsky%20ImageSR%202.0-8b5cf6?style=flat-square)
-![ComfyUI](https://img.shields.io/badge/engine-ComfyUI%20Portable-1f1f2e?style=flat-square)
+![Kandinsky ImageSR 2.0](https://img.shields.io/badge/AI%20model-Kandinsky%20ImageSR%202.0-8b5cf6?style=flat-square)
+![ComfyUI](https://img.shields.io/badge/engine-ComfyUI-1f1f2e?style=flat-square)
 ![BiRefNet](https://img.shields.io/badge/background%20removal-BiRefNet-6d4bd1?style=flat-square)
-![Python](https://img.shields.io/badge/python-3.13-3776ab?style=flat-square&logo=python&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square&logo=windows&logoColor=white)
-![NVIDIA](https://img.shields.io/badge/NVIDIA-12%20GB%2B%20VRAM-76b900?style=flat-square&logo=nvidia&logoColor=white)
-![Offline](https://img.shields.io/badge/runs-100%25%20local-2ea043?style=flat-square)
+![NVIDIA](https://img.shields.io/badge/NVIDIA-12%20GB%2B-76b900?style=flat-square&logo=nvidia&logoColor=white)
+![Private](https://img.shields.io/badge/runs-100%25%20on%20your%20PC-2ea043?style=flat-square)
 
-![Before and after: ballroom scene upscaled 4x](docs/screenshots/compare-ballroom.jpg)
+![Before and after: a ballroom scene upscaled 4x](docs/screenshots/compare-ballroom.jpg)
 
 </div>
 
 ---
 
-## 📑 Contents
+## 👋 What is this?
 
-- [Features](#-features)
-- [Screenshots](#%EF%B8%8F-screenshots)
-- [Requirements](#-requirements)
-- [Install](#-install)
-- [Start and stop](#%EF%B8%8F-start-and-stop)
-- [ComfyUI setup](#-comfyui-setup)
-- [Using the app](#%EF%B8%8F-using-the-app)
-- [Quality settings](#%EF%B8%8F-quality-settings)
-- [Analytics](#-analytics)
-- [Testing and benchmark](#-testing-and-benchmark)
-- [Project structure](#%EF%B8%8F-project-structure)
-- [Troubleshooting](#%EF%B8%8F-troubleshooting)
-- [Credits and licenses](#-credits-and-licenses)
+Xync-image-upscale is a small app that opens in your browser. You drop in an image, choose how much bigger you want it, and an AI model rebuilds it at the new size with real detail: sharper faces, cleaner textures, readable edges.
+
+- 🔒 **Private.** Everything runs on your own computer and graphics card. No uploads, no accounts, no internet needed after installing.
+- 🧠 **Powered by Kandinsky ImageSR 2.0**, an AI upscaling model, run by **ComfyUI** quietly in the background.
+- 👥 **Made for teams.** Several people can use it at once; jobs wait in line and everyone sees their place.
 
 ---
 
-## ✨ Features
+## 🚀 Quick start
 
-| | |
-|---|---|
-| 🔍 **1× / 2× / 4× upscaling** | Kandinsky ImageSR 2.0, full BF16 model, best-quality settings locked in |
-| 🎚️ **Creativity control** | Faithful, Balanced or Texture presets, or a 0–8 slider |
-| 🛡️ **Protect details** | Paint a mask over faces, text or logos to keep them faithful |
-| ✂️ **Remove background** | One click after an upscale (BiRefNet), with a Keep / Removed toggle |
-| ↔️ **Before / after compare** | Drag the divider, zoom to 1:1, or use the magnifier loupe |
-| 🧱 **Live generation view** | The image builds tile by tile, with progress, elapsed time and Cancel |
-| 👥 **Team-ready queue** | Simultaneous jobs queue on one GPU; each person sees their place in line |
-| 🗂️ **History** | Infinite scroll, lazy thumbnails, reopen any result, delete with Yes / No |
-| 📊 **Analytics** | Jobs, success rate, speed per scale and GPU time, stored only on this PC |
-| ⏯️ **Start / Stop / Restart** | Double-click scripts, plus a Stop button in the app |
+1. Double-click **`Install.bat`** (first time only, takes a while: it downloads about 11 GB).
+2. Double-click **`Start Server.bat`**. The app opens in your browser at http://127.0.0.1:8012.
+3. Drop an image on the canvas, pick **2×** or **4×**, and click **Upscale image**.
+
+That's it. The rest of this page explains each step in more detail.
 
 ---
 
-## 🖼️ Screenshots
+## 💻 What you need
 
-| Portraits, 4× | Illustration, 4× |
-|---|---|
-| ![Portrait before and after](docs/screenshots/compare-portraits.jpg) | ![Illustration before and after](docs/screenshots/compare-illustration.jpg) |
-| **Original side, zoomed (before)** | **Red-light portrait compare** |
-| ![Ballroom close-up before upscaling](docs/screenshots/ballroom-before-closeup.jpg) | ![Red portrait before and after](docs/screenshots/compare-red-portrait.jpg) |
-
----
-
-## 💻 Requirements
-
-| | Minimum | Recommended |
+| | Minimum | Better |
 |---|---|---|
-| **OS** | Windows 10 (1803+) | Windows 11 |
-| **GPU** | NVIDIA, 12 GB VRAM (e.g. RTX 3080 Ti) | NVIDIA, 16–24 GB (RTX 4080 / 4090 / 5060 Ti 16 GB+) |
-| **RAM** | 16 GB | 32–64 GB for 4× of large images |
-| **Disk** | ~18 GB for the first install | plus space for results (a 4× result is 20–200 MB) |
-| **Driver** | A current NVIDIA driver | |
+| **Computer** | Windows 10 or 11 | |
+| **Graphics card** | NVIDIA with 12 GB memory (e.g. RTX 3080 Ti) | NVIDIA with 16–24 GB (e.g. RTX 4090, 5060 Ti 16 GB) |
+| **Memory (RAM)** | 16 GB | 32–64 GB for very large 4× images |
+| **Free disk space** | about 18 GB to install | plus room for your results |
 
-> [!NOTE]
-> On 12 GB cards, keep one tile at a time (the default). The installer offers a smaller INT8 model as a fallback.
+> [!TIP]
+> Not sure how much memory your graphics card has? Open **Task Manager → Performance → GPU** and look at "Dedicated GPU memory".
 
 ---
 
 ## 📦 Install
 
-1. Copy this folder to the PC (for example `D:\llm\upscale`).
-2. Double-click **`Install.bat`**.
-3. When it finishes, double-click **`Start Server.bat`**.
+Put the `upscale` folder where you want to keep it (for example `D:\llm\upscale`), then double-click **`Install.bat`**.
 
-The installer sets up everything beside this folder and skips anything already present. Every model is checked against its published SHA-256 hash, and interrupted downloads resume when you run it again.
+The installer downloads and sets up everything the app needs, next to the `upscale` folder:
 
-| Item | Size | Installed to |
+| What | Size | What it's for |
 |---|---|---|
-| ComfyUI Portable (NVIDIA) | ~2 GB download, ~6 GB installed | `..\ComfyUI_windows_portable_nvidia\ComfyUI_windows_portable` |
-| Kandinsky ImageSR 2.0 nodes | small | `ComfyUI\custom_nodes\ComfyUI-Kandinsky-ImageSR2` |
-| `kandinsky-imagesr-2.0-bf16.safetensors` | 7.96 GB | `ComfyUI\models\diffusion_models` |
-| `ae.safetensors` (FLUX.1 VAE) | 0.34 GB | `ComfyUI\models\vae` |
-| `birefnet.safetensors` (background removal) | 0.44 GB | `ComfyUI\models\background_removal` |
-| `kandinsky-imagesr-2.0-int8-convrot.safetensors` *(optional)* | 4.03 GB | `ComfyUI\models\diffusion_models` |
+| **ComfyUI Portable** | ~2 GB download | The engine that runs the AI models |
+| **Kandinsky ImageSR 2.0 nodes** | small | Teaches ComfyUI how to use the upscaling model |
+| **Kandinsky ImageSR 2.0 model** | 8 GB | The AI that does the upscaling |
+| **FLUX.1 VAE** | 0.3 GB | Turns the model's output back into pixels |
+| **BiRefNet** | 0.4 GB | Removes backgrounds |
+| **Smaller INT8 model** *(optional)* | 4 GB | Offered on 12 GB cards as a backup if memory runs short |
 
-```powershell
-.\Install.bat -IncludeInt8    # also get the INT8 model without asking
-.\Install.bat -SkipInt8       # never get the INT8 model
-.\Install.bat -Verify         # re-check the hashes of models already present
-.\Install.bat -ComfyDir D:\path\to\ComfyUI_windows_portable
-```
+Good to know:
 
----
-
-## ⏯️ Start and stop
-
-| Double-click | What it does |
-|---|---|
-| ▶️ **`Start Server.bat`** | Starts in the background (no console window) and opens http://127.0.0.1:8012 |
-| ⏹️ **`Stop Server.bat`** | Stops the app and its ComfyUI engine cleanly |
-| 🔄 **`Restart Server.bat`** | Stop, then start. Use it after updating the app |
-
-The header's ⏻ button also stops the server (from this PC only). Logs go to `server.log`, `server.err.log` and `comfy.log`. From PowerShell: `.\server.ps1 start|stop|restart|status`.
+- You can run it again at any time. It skips anything already installed.
+- If the download stops, run it again and it continues where it left off.
+- Every model is checked against its official fingerprint (SHA-256), so a broken download is caught right away.
 
 ---
 
-## 🧩 ComfyUI setup
+## 🧩 Setting up ComfyUI yourself (optional)
 
-The app drives a private ComfyUI instance on port **8191**, started and stopped for you, with only the Kandinsky node pack enabled. You never need to open ComfyUI, but you can reuse the same pipeline there.
+Only needed if you prefer not to use `Install.bat`, or already have ComfyUI.
 
-### Manual setup (if you don't use `Install.bat`)
-
-1. Download [ComfyUI Portable for NVIDIA](https://github.com/comfyanonymous/ComfyUI/releases) and extract it next to this folder.
-2. Install the [Kandinsky ImageSR 2.0 nodes](https://github.com/NidAll/ComfyUI-Kandinsky-ImageSR2) into `ComfyUI/custom_nodes/ComfyUI-Kandinsky-ImageSR2` (needs `comfy-kitchen` 0.2.36+, which ships with current ComfyUI).
-3. Put the models in place:
+1. Download [ComfyUI Portable for NVIDIA](https://github.com/comfyanonymous/ComfyUI/releases) and unzip it next to the `upscale` folder.
+2. Add the [Kandinsky ImageSR 2.0 nodes](https://github.com/NidAll/ComfyUI-Kandinsky-ImageSR2) to `ComfyUI/custom_nodes/`.
+3. Put the three model files in these folders:
 
 ```text
-ComfyUI_windows_portable/ComfyUI/models/
-├── diffusion_models/
-│   └── kandinsky-imagesr-2.0-bf16.safetensors   ← huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI
-├── vae/
-│   └── ae.safetensors                            ← huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged
-└── background_removal/
-    └── birefnet.safetensors                      ← huggingface.co/Comfy-Org/BiRefNet
+ComfyUI/models/
+├── diffusion_models/  kandinsky-imagesr-2.0-bf16.safetensors   (huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI)
+├── vae/               ae.safetensors                            (huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged)
+└── background_removal/ birefnet.safetensors                     (huggingface.co/Comfy-Org/BiRefNet)
 ```
 
-If ComfyUI lives somewhere else, set `UPSCALE_COMFY_DIR` to its folder.
+If your ComfyUI folder is somewhere else, set the `UPSCALE_COMFY_DIR` environment variable to its path.
 
-### 📥 Workflows for ComfyUI
+### Use the same pipeline inside ComfyUI
 
-The [`workflows`](workflows) folder has the exact pipeline the app runs:
+Drag [`workflows/xync-image-upscale.json`](workflows/xync-image-upscale.json) into ComfyUI. It's the exact pipeline the app uses: a 4× upscale with the same quality settings. It also includes a background-removal branch that starts switched off; select those nodes and press **Ctrl+B** to turn it on.
 
-| File | Use |
-|---|---|
-| [`xync-image-upscale.json`](workflows/xync-image-upscale.json) | **Drag into ComfyUI.** 4× upscale with the app's best-quality settings, plus a bypassed background-removal branch (select it and press **Ctrl+B** to enable) |
-| [`xync-image-upscale-api.json`](workflows/xync-image-upscale-api.json) | API format for `POST /prompt` scripts |
-| [`xync-remove-background-api.json`](workflows/xync-remove-background-api.json) | API format: BiRefNet cut-out to a transparent PNG |
+For scripts, there are API versions too: [`xync-image-upscale-api.json`](workflows/xync-image-upscale-api.json) and [`xync-remove-background-api.json`](workflows/xync-remove-background-api.json).
 
 ---
 
-## 🎛️ Using the app
+## ⏯️ Starting and stopping
 
-1. **Source:** drop a PNG, JPEG or WebP onto the canvas, or click to browse.
-2. **Scale:** **1×** enhances at the same size, **2×** doubles it, **4×** is for print or crops.
-3. **Creativity:** **Faithful** (2) for faces, text and logos, **Balanced** (4) by default, **Texture** (6) for more invented detail.
-4. Optional: turn on **Protect details** and paint over areas that must stay faithful.
-5. Click **Upscale image**. Watch the tiles build, or **Cancel** (Esc) at any time.
-6. Compare with the divider, then **Download PNG**. Click **Remove background** for a transparent cut-out.
-
-| Shortcut | Action |
+| Double-click | What happens |
 |---|---|
-| Scroll | Zoom toward the pointer |
-| Drag | Pan when zoomed in |
-| **L** | Magnifier loupe on or off (Alt + scroll changes its power) |
-| **F** | Fit the image to the canvas |
-| **Esc** | Cancel the running upscale, or close the loupe or a dialog |
+| ▶️ **`Start Server.bat`** | Starts the app in the background and opens it in your browser |
+| ⏹️ **`Stop Server.bat`** | Stops the app and frees the graphics card for other work |
+| 🔄 **`Restart Server.bat`** | Stops and starts again, for example after an update |
 
-Scale, Creativity, the History panel and the loupe power are remembered between visits.
+No black window stays open: the app runs quietly in the background. You can also stop it with the ⏻ button in the app's top bar.
 
 ---
 
-## ⚙️ Quality settings
+## 🎨 How to use it
 
-The engine settings are fixed at the highest quality and are not shown in the app:
+![Comparing a portrait before and after](docs/screenshots/compare-portraits.jpg)
 
-| Setting | Value | Why |
+### 1. Add an image
+Drop a PNG, JPEG or WebP onto the canvas, or click it to choose a file.
+
+### 2. Choose the size
+
+| Scale | What it does | Use it for |
 |---|---|---|
-| Model | Kandinsky ImageSR 2.0, **BF16** (unquantized) | Full precision; no INT8 loss |
-| Compute precision | **BF16** | Stable on RTX 30-series and newer; FP16 can overflow |
-| Attention | **Standard** | No INT8 attention |
-| VAE decode | **Reference** (unfused) | The exact reference path |
-| Tiles at once | **1** | Leaves VRAM headroom for large images |
-| Tile overlap | **25%** | Neighbouring tiles share a quarter of their area and are blended, which hides seams |
+| **1×** | Same size, but cleaner and sharper | Fixing blurry or compressed images |
+| **2×** | Twice as wide and tall | Most everyday work |
+| **4×** | Four times as wide and tall | Print, posters, or cropping in close |
 
-To change them, edit `job_settings()` in `server.py`, or use the workflow in ComfyUI.
+### 3. Choose the creativity
 
----
+Creativity is how much new detail the AI is allowed to invent.
 
-## 📊 Analytics
+| Preset | Value | Best for |
+|---|---|---|
+| **Faithful** | 2 | Faces, text, logos: stays close to the original |
+| **Balanced** | 4 | Most images (the default) |
+| **Texture** | 6 | Landscapes, fabrics, illustrations: richer detail |
 
-Open **Analytics** in the header (or go to `http://127.0.0.1:8012/#analytics`) to see:
+> [!TIP]
+> If faces or text come out slightly "different", lower the creativity, or switch on **Protect details** and paint over those areas. They then get a gentler setting than the rest of the image.
 
-- upscales completed, failed and cancelled, and the success rate
-- megapixels created, GPU time and average queue wait
-- completed upscales per day (last 14 days)
-- average time and speed (MP/s) for 1×, 2× and 4×
-- background removals and their average time
-- the 15 most recent jobs, the GPU, and library size
+### 4. Upscale
+Click **Upscale image**. You'll see the picture rebuild piece by piece, with a progress ring and the time so far. If someone else is already upscaling, you'll see your place in the queue. Changed your mind? Click **Cancel** or press **Esc**.
 
-Each finished job adds one line to `analytics.jsonl` in this folder: time, job type, scale, Creativity, image sizes, queue wait and run time (taken from the engine's own timestamps). **No image names, notes or pixels are recorded, and nothing is sent anywhere.** Delete the file to reset.
+### 5. Compare and download
+Drag the divider left and right to compare **Original** and **Upscaled**. Scroll to zoom, or press **L** for a magnifier. When you're happy, click **Download PNG**.
 
----
+![An illustration before and after](docs/screenshots/compare-illustration.jpg)
 
-## 🧪 Testing and benchmark
+### 6. Remove the background (optional)
+Click **Remove background** under the image. The app cuts out the subject and shows it on a checkerboard, which means transparent. Switch **Background: Keep / Removed** to compare, and Download saves whichever one is showing.
 
-Run the benchmark with the app running:
+### Your history
+Every result appears in **History** on the right. Click one to reopen it next to its original. Hover over one and click the bin icon to delete it for good; you'll be asked first.
 
-```powershell
-.\tests\"Run Benchmark.bat"           # full run, including the 270-megapixel 4x maximum
-.\tests\"Run Benchmark.bat" --quick   # skip the maximum test
-```
+### Handy shortcuts
 
-It sends real jobs through the app (upload → queue → upscale), measures wall-clock time and peak VRAM, checks that each result has exactly the expected size and isn't blank, writes [`docs/BENCHMARK.md`](docs/BENCHMARK.md), then deletes its own results.
-
-<!-- BENCHMARK:START -->
-<!-- BENCHMARK:END -->
-
----
-
-## 🗂️ Project structure
-
-```text
-upscale/
-├── Install.bat · install.ps1           first-time setup (ComfyUI, nodes, models)
-├── Start / Stop / Restart Server.bat   server control (server.ps1)
-├── server.py                           web server, job queue, analytics, ComfyUI bridge
-├── web/
-│   ├── index.html · style.css
-│   ├── components.js                   reusable UI: icons, buttons, confirm, modal, history tile
-│   ├── studio.js                       canvas, upscale flow, history, background removal
-│   └── analytics.js                    analytics panel
-├── workflows/                          ComfyUI workflows (UI + API format)
-├── tests/benchmark.py                  benchmark and output checks
-├── docs/                               screenshots and benchmark report
-├── input/ · output/                    your images and results (not in git)
-└── analytics.jsonl                     local usage log (not in git)
-```
-
----
-
-## 🛠️ Troubleshooting
-
-| Problem | Fix |
+| Key | Action |
 |---|---|
-| Page looks old or a button does nothing | Press **Ctrl+F5**, then run **Restart Server.bat** |
-| "Engine stopped" | Read `comfy.log`; check the models are in place, or run `Install.bat -Verify` |
-| "Ran out of graphics memory" | Close other GPU apps, use 2× instead of 4×, or install the INT8 model |
-| "Port 8191 is already in use" | Run **Stop Server.bat**; it clears leftover engine processes |
-| Delete or Remove background says "restart the server" | Run **Restart Server.bat** once after updating |
-| Upscales fail to save | Free disk space; large 4× results can be 100–200 MB each |
+| Scroll | Zoom in and out |
+| Drag | Move around when zoomed in |
+| **L** | Magnifier on or off (Alt + scroll changes its strength) |
+| **F** | Fit the whole image on screen |
+| **Esc** | Cancel the upscale, or close the magnifier or a window |
+
+The app remembers your last scale, creativity, and whether History was open.
 
 ---
 
-## 📜 Credits and licenses
+## ⚙️ About quality
 
-- **Kandinsky ImageSR 2.0** by [Kandinsky Lab](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0); ComfyUI checkpoints by [NidAll](https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI) (MIT)
-- **ComfyUI-Kandinsky-ImageSR2** nodes by [NidAll](https://github.com/NidAll/ComfyUI-Kandinsky-ImageSR2) (GPL-3.0)
+The app always uses the highest-quality way of running the model, so there's nothing to tune:
+
+- the **full-size model**, with no shortcuts that trade quality for speed
+- the image is processed in **tiles** (small squares) one at a time, so even very large images fit in memory
+- neighbouring tiles **overlap by 25%** and are blended together, so you never see seams between them
+
+Want to experiment? The ComfyUI workflow above exposes every setting.
+
+---
+
+## 🖼️ More examples
+
+| Close-up of the original | Red-light portrait |
+|---|---|
+| ![Ballroom close-up before upscaling](docs/screenshots/ballroom-before-closeup.jpg) | ![Red-light portrait before and after](docs/screenshots/compare-red-portrait.jpg) |
+
+---
+
+## 📜 Credits
+
+Xync-image-upscale is built on the work of:
+
+- **Kandinsky ImageSR 2.0** by [Kandinsky Lab](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0), ComfyUI version by [NidAll](https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI) (MIT)
+- **Kandinsky ImageSR 2.0 nodes** by [NidAll](https://github.com/NidAll/ComfyUI-Kandinsky-ImageSR2) (GPL-3.0)
 - **ComfyUI** by [Comfy Org](https://github.com/comfyanonymous/ComfyUI) (GPL-3.0)
-- **BiRefNet** by [ZhengPeng7](https://huggingface.co/ZhengPeng7/BiRefNet), repackaged by [Comfy-Org](https://huggingface.co/Comfy-Org/BiRefNet) (MIT)
-- **FLUX.1 VAE** (`ae.safetensors`), repackaged by [Comfy-Org](https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged)
+- **BiRefNet** by [ZhengPeng7](https://huggingface.co/ZhengPeng7/BiRefNet), packaged by [Comfy-Org](https://huggingface.co/Comfy-Org/BiRefNet) (MIT)
+- **FLUX.1 VAE**, packaged by [Comfy-Org](https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged)
 
-Each component keeps its own license. Review them before commercial use.
+Each one keeps its own license; check them before commercial use.
