@@ -174,7 +174,7 @@ Every upscale uses the highest-quality settings:
 
 ---
 
-## 🧪 Tested on my PC
+## 🧪 Tested PC
 
 **RTX 5060 Ti 16 GB · Ryzen 5 5600 · 64 GB RAM · Windows 10** · all tests passed
 
@@ -208,5 +208,3 @@ Xync-image-upscale is built on the work of:
 - **ComfyUI** by [Comfy Org](https://github.com/comfyanonymous/ComfyUI) (GPL-3.0)
 - **BiRefNet** by [ZhengPeng7](https://huggingface.co/ZhengPeng7/BiRefNet), packaged by [Comfy-Org](https://huggingface.co/Comfy-Org/BiRefNet) (MIT)
 - **FLUX.1 VAE**, packaged by [Comfy-Org](https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged)
-
-Each one keeps its own license; check them before commercial use.
