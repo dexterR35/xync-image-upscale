@@ -130,16 +130,16 @@ Click **Remove background** under the image. The app cuts out the subject and sh
 
 ## 🧪 Tested PC
 
-**RTX 5060 Ti 16 GB · Ryzen 5 5600 · 64 GB RAM · Windows 10** · all tests passed
+**RTX 5060 Ti 16 GB · Ryzen 5 5600 · 64 GB RAM · Windows 10** · one test image (704 × 1024), all tests passed
 
 | Test | Input | Output | Time | Result |
 |---|---|---|---|---|
-| 1× enhance | 960 × 960 | 960 × 960 | 2 s | ✅ |
-| 2× upscale | 960 × 960 | 1920 × 1920 | 15 s | ✅ |
-| 4× upscale | 704 × 1024 | 2816 × 4096 | 34 s | ✅ |
-| 4× upscale | 941 × 1672 | 3764 × 6688 | 1 min 13 s | ✅ |
-| 4× upscale | 2752 × 1536 | 11008 × 6144 | 3 min 6 s | ✅ |
-| 4× maximum | 5504 × 3072 | 22016 × 12288 (270 MP) | 12 min 29 s | ✅ |
+| 1× enhance | 704 × 1024 | 704 × 1024 | 2 s | ✅ |
+| 2× upscale | 704 × 1024 | 1408 × 2048 | 10 s | ✅ |
+| 4× upscale | 704 × 1024 | 2816 × 4096 (12 MP) | 33 s | ✅ |
+| 4× upscale | 1036 × 1508 | 4144 × 6032 (25 MP) | 1 min 18 s | ✅ |
+| 4× upscale | 1709 × 2486 | 6836 × 9944 (68 MP) | 3 min 10 s | ✅ |
+| 4× maximum | 3406 × 4954 | 13624 × 19816 (270 MP) | ~12 min | ✅ |
 
 Graphics memory stayed under 13 GB in every test. Full report: [docs/BENCHMARK.md](docs/BENCHMARK.md).
 

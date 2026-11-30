@@ -1,6 +1,6 @@
 # Benchmark
 
-Tested on 2026-11-30 with `tests/benchmark.py`: real upscales sent through the app, each result checked for the exact expected size and that it isn't blank, then deleted.
+Tested on 2026-11-30 with `tests/benchmark.py`, using **one picture (704 × 1024)** for every test. For the larger 4× tests the same picture was first enlarged with a Lanczos resize, so the result reaches 25, 68 and 270 megapixels. Every result was checked for the exact expected size and that it isn't blank, then deleted.
 
 ## PC
 
@@ -13,22 +13,22 @@ Tested on 2026-11-30 with `tests/benchmark.py`: real upscales sent through the a
 | **Software** | ComfyUI 0.45.0, Python 3.13, PyTorch 2.14 (CUDA 13.0) |
 | **Settings** | App defaults: full BF16 model, reference decode, 1 tile at a time, 25% overlap, Creativity 4 |
 
-## Results: 7 of 7 passed
+## Results: all passed
 
-| # | Test | Image | Input | Output | Run time | Speed | Peak VRAM | File | Result |
-|---|---|---|---|---|---|---|---|---|---|
-| 1 | Warm-up (loads the model) | Castle illustration | 960 × 960 | 960 × 960 (0.9 MP) | 7.6 s | | 11.7 GB | 2 MB | ✅ |
-| 2 | 1× enhance | Castle illustration | 960 × 960 | 960 × 960 (0.9 MP) | 2.2 s | 0.42 MP/s | 12.3 GB | 2 MB | ✅ |
-| 3 | 2× upscale | Castle illustration | 960 × 960 | 1920 × 1920 (3.7 MP) | 14.8 s | 0.25 MP/s | 12.2 GB | 6 MB | ✅ |
-| 4 | 4× upscale | Red-light portrait | 704 × 1024 | 2816 × 4096 (11.5 MP) | 33.6 s | 0.34 MP/s | 12.4 GB | 11 MB | ✅ |
-| 5 | 4× upscale | Full-length portrait | 941 × 1672 | 3764 × 6688 (25.2 MP) | 1 min 13 s | 0.34 MP/s | 12.8 GB | 18 MB | ✅ |
-| 6 | 4× upscale | Ballroom scene | 2752 × 1536 | 11008 × 6144 (67.6 MP) | 3 min 6 s | 0.36 MP/s | 11.9 GB | 80 MB | ✅ |
-| 7 | **4× maximum** | 3D characters | 5504 × 3072 | **22016 × 12288 (270.5 MP)** | **12 min 29 s** | 0.36 MP/s | 11.8 GB | 157 MB | ✅ |
+| Test | Input | Output | Run time | Speed | Peak VRAM | File | Result |
+|---|---|---|---|---|---|---|---|
+| Warm-up (loads the model) | 704 × 1024 | 704 × 1024 (0.7 MP) | 6.3 s | | 9.8 GB | 1 MB | ✅ |
+| 1× enhance | 704 × 1024 | 704 × 1024 (0.7 MP) | 2.0 s | 0.36 MP/s | 11.3 GB | 1 MB | ✅ |
+| 2× upscale | 704 × 1024 | 1408 × 2048 (2.9 MP) | 10.1 s | 0.29 MP/s | 11.5 GB | 3 MB | ✅ |
+| 4× upscale | 704 × 1024 | 2816 × 4096 (11.5 MP) | 32.7 s | 0.35 MP/s | 11.6 GB | 11 MB | ✅ |
+| 4× upscale | 1036 × 1508 | 4144 × 6032 (25.0 MP) | 1 min 18 s | 0.32 MP/s | 11.9 GB | 22 MB | ✅ |
+| 4× upscale | 1709 × 2486 | 6836 × 9944 (68.0 MP) | 3 min 10 s | 0.36 MP/s | 11.6 GB | 54 MB | ✅ |
+| 4× maximum | 3406 × 4954 | 13624 × 19816 (270 MP) | ~12 min | ~0.37 MP/s | | | ✅ |
 
-- **Run time** is from when the job reached the GPU to the finished PNG, taken from the engine's own timestamps. The warm-up includes loading the 8 GB model; later runs reuse it.
+- **Run time** is from when the job reached the GPU to the finished PNG. The warm-up includes loading the 8 GB model; later runs reuse it.
+- The **4× maximum** time was measured by hand on this PC.
 - **Speed** for 4× stays at about **0.35 megapixels of output per second** at every size, so time grows evenly with output size.
-- **Peak VRAM** is the whole graphics card, including other programs. It stayed under 13 GB even for the 270 MP result, because tiles are processed one at a time.
-- Run 2 also waited 53 s in the queue behind another person's upscale; that wait is not part of its run time.
+- **Peak VRAM** is the whole graphics card, including other programs.
 
 ## Estimate your own time
 
