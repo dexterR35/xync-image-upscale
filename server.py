@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import photo_edits
 import rsfnet
+from modelhub import ModelHub
 import deblur
 
 COMFY = Path(sys.executable).resolve().parents[1]
@@ -876,6 +877,29 @@ async def shutdown(request):
     return web.json_response({"stopping": True})
 
 
+# "Download models": ComfyUI models go to the shared ComfyUI folder; "app" models to .runtime/models.
+def model_target(entry):
+    if entry.get("app"):
+        return ROOT / ".runtime" / "models" / Path(entry["path"]).name
+    return COMFY / "ComfyUI" / "models" / entry["path"]
+
+
+MODEL_HUB = ModelHub(COMFY / "ComfyUI" / "models", json.loads((ROOT / "models.json").read_text(encoding="utf-8")),
+                     target=model_target,
+                     present=lambda entry: model_target(entry).is_file() and model_target(entry).stat().st_size == entry["size"])
+
+
+async def models_status(request):
+    return web.json_response(MODEL_HUB.status())
+
+
+async def models_download(request):
+    if request.remote not in ("127.0.0.1", "::1"):
+        raise web.HTTPForbidden(text="Only the server PC can download models.")
+    MODEL_HUB.start()
+    return web.json_response(MODEL_HUB.status())
+
+
 async def index(request):
     return web.FileResponse(ROOT / "web" / "index.html")
 
@@ -893,6 +917,7 @@ def create_app():
                     web.delete("/library/{name}", delete_asset),
                     web.post("/shutdown", shutdown),
                     web.get("/analytics", analytics),
+                    web.get("/models", models_status), web.post("/models/download", models_download),
                     web.static("/assets", ROOT / "web")])
     return app
 

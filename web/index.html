@@ -6,6 +6,7 @@
   <title>Xync-image-upscale</title>
   <link rel="stylesheet" href="/assets/style.css?v=14">
   <script defer src="/assets/components.js?v=14"></script>
+  <script defer src="/assets/models-button.js?v=2"></script>
   <script defer src="/assets/studio.js?v=14"></script>
   <script defer src="/assets/analytics.js?v=9"></script>
 </head>
@@ -17,6 +18,7 @@
     </div>
     <div class="top-actions">
       <div class="engine" role="status"><span id="engine-light"></span><span id="engine">Starting engine…</span></div>
+      <span id="models-slot" data-xync-models></span>
       <button type="button" id="analytics-open" class="btn btn--ghost"><i data-icon="chart"></i>Analytics</button>
       <span class="server-control">
         <button type="button" id="server-stop" class="btn btn--ghost btn--icon" title="Stop server" aria-label="Stop server"><i data-icon="power"></i></button>
