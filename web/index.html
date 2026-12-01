@@ -161,20 +161,22 @@
           </a>
         </div>
 
-        <div id="canvas-progress" class="canvas-progress" hidden>
-          <div class="render-card">
-            <div class="ring" aria-hidden="true">
-              <svg viewBox="0 0 100 100"><defs><linearGradient id="ring-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7c4dff"/><stop offset="1" stop-color="#b79bff"/></linearGradient></defs>
-                <circle cx="50" cy="50" r="44" class="ring-bg"/><circle cx="50" cy="50" r="44" class="ring-fg" id="ring-fg"/></svg>
-              <strong id="render-percent">0%</strong>
+        <div id="canvas-progress" class="loading-overlay" hidden>
+          <div class="loading-card">
+            <span id="canvas-spinner" class="loading-spinner" aria-hidden="true"></span>
+            <div id="render-ring" class="ring" role="progressbar" aria-label="Estimated upscale progress"
+              aria-valuenow="0" title="Estimated upscale progress" hidden>
+              <svg viewBox="0 0 100 100" aria-hidden="true">
+                <defs><linearGradient id="ring-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7c4dff"/><stop offset="1" stop-color="#b79bff"/></linearGradient></defs>
+                <circle cx="50" cy="50" r="44" class="ring-bg"/>
+                <circle cx="50" cy="50" r="44" pathLength="100" id="ring-fg"/>
+              </svg>
+              <strong id="render-percent" aria-hidden="true">0%</strong>
             </div>
-            <span id="render-stage" aria-hidden="true"></span>
-            <span id="render-time" class="render-time">0:00</span>
-            <ol class="render-steps" aria-hidden="true">
-              <li data-step="upload">Upload</li><li data-step="queue">Queue</li><li data-step="upscale">Upscale</li><li data-step="finish">Finish</li>
-            </ol>
-            <div class="render-progress-bar" role="progressbar" aria-label="Upscale in progress"></div>
-            <button type="button" id="cancel-run" class="btn cancel-run">
+            <span id="render-stage" role="status"></span>
+            <span id="render-time" class="render-time" hidden></span>
+            <div id="render-progress-bar" class="render-progress-bar" aria-hidden="true" hidden></div>
+            <button type="button" id="cancel-run" class="btn cancel-run" hidden>
               <i data-icon="x"></i>Cancel
             </button>
           </div>
@@ -245,7 +247,7 @@
       <div class="photo-display">
         <div id="photo-frame" class="photo-frame">
           <div id="photo-stage">
-            <img id="photo-before" alt="Upscaled photo before editing" draggable="false">
+            <img id="photo-before" alt="Photo before editing" draggable="false">
             <img id="photo-after" alt="Edited preview" draggable="false" hidden>
           </div>
           <div id="photo-divider" role="slider" tabindex="0" aria-label="Before and after divider"
@@ -254,6 +256,12 @@
           </div>
           <div id="photo-labels" class="photo-labels" hidden>
             <span id="photo-before-label">Upscaled</span><span id="photo-after-label">After</span>
+          </div>
+          <div id="photo-progress" class="loading-overlay" hidden>
+            <div class="loading-card">
+              <span class="loading-spinner" aria-hidden="true"></span>
+              <span id="photo-progress-text" role="status"></span>
+            </div>
           </div>
         </div>
         <div class="pill photo-zoom" role="group" aria-label="Photo preview controls">

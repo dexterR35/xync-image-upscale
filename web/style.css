@@ -188,8 +188,6 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 .primary::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, .4) 50%, transparent 70%); transform: translateX(-120%) }
 .primary:hover:enabled::after { animation: sheen 1s var(--ease) }
 .primary:disabled { opacity: .35 }
-.primary.busy { opacity: 1 }
-.primary.busy::after { animation: sheen 1.6s linear infinite }
 @keyframes sheen { to { transform: translateX(120%) } }
 
 /* ---------- Canvas ---------- */
@@ -213,11 +211,9 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 .drop-icon svg { width: 26px; height: 26px }
 @keyframes float { 50% { transform: translateY(-5px) } }
 
-/* The image. overflow: hidden keeps the scan line and tile effects inside it; no drop shadow. */
-#stage { position: absolute; overflow: hidden; line-height: 0; pointer-events: none; animation: stage-in .5s var(--ease) }
-@keyframes stage-in { from { opacity: 0; transform: scale(.98) } }
+/* Canvas image and mask */
+#stage { position: absolute; overflow: hidden; line-height: 0; pointer-events: none }
 #stage img { display: block; width: 100%; height: 100%; object-fit: fill }
-#original { transition: filter .6s var(--ease) }
 #result { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--split, 50%)) }
 :is(#result, #original).cutout { background: repeating-conic-gradient(#2b2a33 0 25%, #1c1b22 0 50%) 0 0 / 18px 18px }
 #mask-canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .45 }
@@ -297,8 +293,6 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 #bg-remove { padding: 0 12px; color: #fff; background: var(--purple-soft); border: 1px solid rgba(139, 92, 246, .45) }
 #bg-remove:hover:enabled { background: rgba(139, 92, 246, .28); border-color: var(--purple) }
 #bg-remove svg { width: 15px; height: 15px }
-#bg-remove.working svg { animation: snip .7s ease-in-out infinite alternate }
-@keyframes snip { to { transform: rotate(-18deg) } }
 .bg-toggle { display: flex; align-items: center; gap: 3px }
 .bg-label { padding: 0 6px 0 4px; font-size: 11px; color: var(--ink-3) }
 
@@ -311,59 +305,44 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 #loupe-label { position: absolute; left: 50%; bottom: -26px; transform: translateX(-50%); padding: 2px 8px; border-radius: var(--radius); background: rgba(12, 11, 18, .85); font-size: 10px; font-weight: 600; white-space: nowrap; color: #fff; line-height: 1.6 }
 @keyframes loupe-in { from { opacity: 0; transform: translate(-50%, -50%) scale(.85) } }
 
-/* ---------- Generation: the grid builds the image tile by tile ---------- */
+/* ---------- Loading feedback ---------- */
+.preview.editing-mask :is(#result, #divider, #compare-labels, #comparison) { visibility: hidden }
 #tile-grid { position: absolute; inset: 0; display: none; pointer-events: none }
 .preview.is-rendering #tile-grid { display: grid }
 #tile-grid i { position: relative; overflow: hidden; box-shadow: inset 0 0 0 .5px rgba(139, 92, 246, .1); transition: box-shadow .6s var(--ease) }
-#tile-grid i::before {
-  content: ""; position: absolute; inset: 0; opacity: 0; filter: blur(8px) brightness(1.4); transform: scale(1.04);
-  background: var(--img) var(--bp) / var(--bs) no-repeat; transition: opacity .9s var(--ease), filter .9s var(--ease), transform .9s var(--ease);
-}
+#tile-grid i::before { content: ""; position: absolute; inset: 0; opacity: 0; filter: blur(8px) brightness(1.4); transform: scale(1.04);
+  background: var(--img) var(--bp) / var(--bs) no-repeat; transition: opacity .9s var(--ease), filter .9s var(--ease), transform .9s var(--ease) }
 #tile-grid i.active { box-shadow: inset 0 0 0 1px rgba(139, 92, 246, .6); background: rgba(139, 92, 246, .12) }
 #tile-grid i.active::before { opacity: .4; filter: blur(3px) brightness(1.1) }
 #tile-grid i.built { box-shadow: inset 0 0 0 .5px rgba(139, 92, 246, .06) }
 #tile-grid i.built::before { opacity: 1; filter: none; transform: none }
-/* Subtle scan line, shared by upscaling and background removal */
-:is(.preview.is-rendering, .preview.bg-working) #stage::after {
-  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 90px; pointer-events: none; z-index: 1;
-  background: linear-gradient(180deg, transparent, rgba(139, 92, 246, .07) 70%, rgba(139, 92, 246, .18) 96%, rgba(196, 176, 255, .55) 99.5%, transparent);
-  animation: scan-line 3.6s cubic-bezier(.45, 0, .55, 1) infinite;
-}
-.preview.bg-working #stage::after { animation-duration: 1.8s }
-@keyframes scan-line { from { top: -90px } to { top: 100% } }
 .preview.is-rendering #original { filter: saturate(.35) brightness(.4) blur(3px) }
 .preview.is-rendering #stage { outline: 1px solid rgba(139, 92, 246, .3); outline-offset: -1px }
 .preview.is-rendering :is(#result, #divider, #compare-labels, #comparison, #download, #loupe) { visibility: hidden }
-.preview.editing-mask :is(#result, #divider, #compare-labels, #comparison) { visibility: hidden }
-
-.canvas-progress { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; pointer-events: none; background: radial-gradient(circle at center, rgba(8, 7, 12, .55), rgba(8, 7, 12, .15) 60%) }
-.render-card { display: grid; justify-items: center; gap: 6px; padding: 22px 26px 18px; min-width: 240px; border: 1px solid var(--line-mid); border-radius: var(--radius); background: rgba(14, 13, 20, .78); backdrop-filter: blur(22px); animation: rise .45s var(--ease) }
-.ring { position: relative; width: 104px; height: 104px; display: grid; place-items: center; margin-bottom: 6px }
-.ring svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); stroke-width: 5 }
+.preview.scanning #stage::after { content: ""; position: absolute; inset-inline: 0; top: 0; height: 90px; z-index: 1;
+  background: linear-gradient(180deg, transparent, rgba(139, 92, 246, .07) 70%, rgba(139, 92, 246, .18) 96%, rgba(196, 176, 255, .55) 99.5%, transparent);
+  animation: scan-line 3.6s cubic-bezier(.45, 0, .55, 1) infinite }
+@keyframes scan-line { from { top: -90px } to { top: 100% } }
+.loading-overlay { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 12px; pointer-events: none; background: rgba(8, 7, 12, .48) }
+.preview.is-rendering #canvas-progress { background: radial-gradient(circle at center, rgba(8, 7, 12, .52), rgba(8, 7, 12, .13) 65%) }
+.loading-card { display: grid; justify-items: center; gap: 8px; max-width: 100%; padding: 16px 22px; text-align: center;
+  border: 1px solid var(--line-mid); border-radius: var(--radius); background: var(--bg-1); font-size: 13px; font-weight: 600; color: #fff }
+.preview.is-rendering .loading-card { min-width: min(240px, 100%) }
+.loading-spinner { width: 28px; height: 28px; border: 2px solid rgba(166, 139, 255, .25); border-top-color: var(--purple-hi);
+  border-radius: 50%; animation: spin .85s linear infinite }
+@keyframes spin { to { transform: rotate(360deg) } }
+.ring { position: relative; width: 104px; height: 104px; display: grid; place-items: center }
+.ring svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); stroke-width: 5; fill: none }
 .ring-bg { stroke: rgba(255, 255, 255, .07) }
-.ring-fg { stroke: url(#ring-grad); stroke-dasharray: 276.5; stroke-dashoffset: 276.5; transition: stroke-dashoffset .8s var(--ease), opacity .3s }
-#render-percent { font-size: 22px; font-weight: 700; letter-spacing: -.03em; font-variant-numeric: tabular-nums }
-#render-stage { font-size: 13px; font-weight: 600; color: #fff }
+#ring-fg { stroke: url(#ring-grad); stroke-dasharray: 100; stroke-dashoffset: 100; transition: stroke-dashoffset .6s var(--ease) }
+#render-percent { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums }
 .render-time { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums }
-.render-steps { display: flex; gap: 4px; margin: 8px 0 0; padding: 0; list-style: none }
-.render-steps li { padding: 3px 8px; border-radius: var(--radius); font-size: 10px; color: var(--ink-3); border: 1px solid var(--line-soft); transition: all .3s var(--ease) }
-.render-steps li.active { color: #fff; border-color: var(--purple); background: var(--purple-soft) }
-.render-steps li.done { color: #c4b0ff; border-color: rgba(139, 92, 246, .3) }
-.render-steps li.done::before { content: "✓ " }
-.render-progress-bar { width: 100%; height: 2px; margin-top: 10px; overflow: hidden; border-radius: 2px; background: rgba(255, 255, 255, .06) }
+.render-progress-bar { width: 100%; height: 2px; margin-block: 2px; overflow: hidden; border-radius: 2px; background: rgba(255, 255, 255, .06) }
 .render-progress-bar::after { content: ""; display: block; width: 35%; height: 100%; background: var(--purple); animation: render-progress 1.3s ease-in-out infinite }
 @keyframes render-progress { from { transform: translateX(-100%) } to { transform: translateX(300%) } }
-.cancel-run { pointer-events: auto; margin-top: 12px; padding: 6px 14px; color: var(--ink-2) }
+.cancel-run { pointer-events: auto; margin-top: 4px; padding: 6px 14px; color: var(--ink-2) }
 .cancel-run svg { width: 13px; height: 13px }
 .cancel-run:hover:enabled { color: #fff; border-color: var(--danger); background: rgba(229, 72, 77, .14) }
-/* Waiting in the queue: calm, paused look */
-.canvas-progress.waiting .ring-fg { opacity: .35 }
-.canvas-progress.waiting #render-percent { font-size: 0 }
-.canvas-progress.waiting #render-percent::after { content: "In queue"; font-size: 13px; font-weight: 650; color: var(--ink-2); letter-spacing: 0 }
-.preview.is-rendering:has(.canvas-progress.waiting) #stage::after { animation-play-state: paused; opacity: 0 }
-/* Completion reveal */
-#dropzone.revealed::after { content: ""; position: absolute; inset: 0; z-index: 3; pointer-events: none; background: radial-gradient(circle at 50% 50%, rgba(255, 255, 255, .3), transparent 50%); animation: flash .9s var(--ease) forwards }
-@keyframes flash { to { opacity: 0 } }
 
 /* ---------- History ---------- */
 .history { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--line-soft); background: var(--bg-1) }

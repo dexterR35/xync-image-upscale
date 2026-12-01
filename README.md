@@ -124,7 +124,7 @@ Creativity is how much new detail the AI is allowed to invent.
 > If faces or text come out slightly "different", lower the creativity, or switch on **Protect details** and paint over those areas. They then get a gentler setting than the rest of the image.
 
 ### 4. Upscale
-Click **Upscale image**. You'll see the picture rebuild piece by piece, with a progress ring and the time so far. If someone else is already upscaling, you'll see your place in the queue. Click **Cancel** or press **Esc** to stop it.
+Click **Upscale image**. The loading panel shows the current status, elapsed time, and an estimated percentage as the preview grid fills in. If another job is running, you'll see your place in the queue. Click **Cancel** or press **Esc** to stop the upscale.
 
 For blurry originals, enable **Deblur with upscale** and choose a blur type. **Before upscale** is the default and processes fewer pixels. Choose **After upscale** to apply DeMoE to the finished image. Either order runs as a single workflow and saves one final PNG in History. See [Deblur a photo](#8-deblur-a-photo-optional) for the available modes.
 
@@ -196,6 +196,30 @@ Graphics memory stayed under 13 GB in every test. Full report: [docs/BENCHMARK.m
 **1600 × 1393 → 6400 × 5572.** The comparison is zoomed in on faces and fabric. Original on the left, upscale on the right.
 
 ![Zoomed comparison of a historical group photo, from a blurry grayscale original to a detailed grayscale upscale](docs/screenshots/compare-historical-group-detail.png)
+
+### Royal procession at 4×
+
+**800 × 574 → 3200 × 2296.** Two views of the same photo show detail in King Ferdinand’s uniform and Queen Marie’s clothing.
+
+![Original and upscaled close-up of King Ferdinand’s face, helmet, and medals](docs/screenshots/compare-king-ferdinand-detail.png)
+
+![Original and upscaled views of Queen Marie and King Ferdinand in a procession](docs/screenshots/compare-royal-procession.png)
+
+### Historic street at 4×
+
+**800 × 521 → 3200 × 2084.** The split view shows storefront lettering and street detail.
+
+![Original and upscaled historic street scene with storefront signs, a cyclist, and cobblestones](docs/screenshots/compare-historic-street.png)
+
+### Historic cityscape at 4×
+
+**900 × 799 → 3600 × 3196.** The aerial comparison shows rooflines and building detail.
+
+![Original and upscaled aerial view of a historic city with church towers and tightly packed rooftops](docs/screenshots/compare-historic-cityscape.png)
+
+### Portrait close-ups at 4×
+
+![Two close-up portrait comparisons showing differences in hair, skin texture, and eyes](docs/screenshots/compare-portrait-closeups.png)
 
 ### Upscaled and colorized photos
 

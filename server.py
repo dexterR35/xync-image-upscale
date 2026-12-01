@@ -41,7 +41,7 @@ INPUT = ROOT / "input"
 OUTPUT = ROOT / "output"
 FORMATS = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}
 MAX_UPLOAD = 100 * 1024 * 1024
-EDIT_STEM = r"(?:Retouched|Restored|Colorized|Deblurred)_[0-9a-f]{32}"
+EDIT_STEM = r"(?:Retouched|Restored|Colorized|Deblurred|Repaired)_[0-9a-f]{32}"
 ASSET_NAME = re.compile(rf"(?:Upscale_\d+_|{EDIT_STEM})\.png")
 CUTOUT_NAME = re.compile(rf"(?:Upscale_\d+|{EDIT_STEM})_cutout_\d+_\.png")
 BG_MODEL = "birefnet.safetensors"
@@ -540,7 +540,7 @@ def asset_info(path):
         graph = {}
     try:
         edit = json.loads(encoded_notes)
-        input_name = edit.get("deblur_source")
+        input_name = edit.get("source_image") or edit.get("deblur_source")
         input_asset = edit.get("source_asset")
         if input_name or input_asset:
             source = input_name

@@ -94,7 +94,7 @@
   }
 
   function historyTile(item, {current = false, fresh = false, index = 0, onOpen, onDelete} = {}) {
-    const edit = {retouched: "Retouched", restored: "Restored", colorized: "Colorized", deblurred: "Deblurred"}[item.kind];
+    const edit = {retouched: "Retouched", restored: "Restored", colorized: "Colorized", deblurred: "Deblurred", repaired: "Repaired"}[item.kind];
     const open = el("button", {
       type: "button", class: "history-item" + (current ? " current" : "") + (fresh ? " fresh" : ""),
       dataset: {name: item.name},
