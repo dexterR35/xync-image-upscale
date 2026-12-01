@@ -2,7 +2,7 @@
 
 # ✖️ Xync-image-upscale
 
-**Make images bigger and sharper with AI, on your own PC.**
+**Upscale, deblur, restore, and colorize photos on your own PC.**
 
 ![Kandinsky ImageSR 2.0](https://img.shields.io/badge/AI%20model-Kandinsky%20ImageSR%202.0-8b5cf6?style=flat-square)
 ![ComfyUI](https://img.shields.io/badge/engine-ComfyUI-1f1f2e?style=flat-square)
@@ -19,7 +19,10 @@
 
 ## 👋 About
 
-Upscale images 1×, 2× or 4× with AI on your own PC, for design work and print.
+- **Upscale** at 1×, 2× or 4× with Kandinsky ImageSR 2.0.
+- **Deblur** with DeMoE as a standalone tool or as a stage before or after upscale.
+- **Restore and colorize** old photos with DDColor, with controls for scan cleanup, color intensity, and face color.
+- **Retouch** a photo, remove its background, or reopen a saved result from History. Drag the comparison divider and zoom in to check details.
 
 ---
 
@@ -48,7 +51,7 @@ That's it. The rest of this page explains each step in more detail.
 
 Put the `upscale` folder where you want to keep it (for example `D:\llm\upscale`), then double-click **`Install.bat`**.
 
-The installer downloads and sets up everything the app needs, next to the `upscale` folder:
+The installer sets up ComfyUI next to the `upscale` folder and installs the models:
 
 | What | Size | What it's for |
 |---|---|---|
@@ -57,6 +60,9 @@ The installer downloads and sets up everything the app needs, next to the `upsca
 | **Kandinsky ImageSR 2.0 model** | 8 GB | The AI that does the upscaling |
 | **FLUX.1 VAE** | 0.3 GB | Turns the model's output back into pixels |
 | **BiRefNet** | 0.4 GB | Removes backgrounds |
+| **DDColor Tiny + YuNet** | ~122 MB | Colorization and face detection for the **Face color** adjustment |
+| **DeMoE + sample photos** *(optional)* | ~93 MB | Run `Install.bat -IncludeDeMoE` to enable Deblur |
+| **RSFNet** *(optional)* | ~65 MB | Run `Install.bat -IncludeRSFNet` to enable automatic retouching |
 | **Smaller INT8 model** *(optional)* | 4 GB | Offered on 12 GB cards as a backup if memory runs short |
 
 Good to know:
@@ -72,6 +78,8 @@ Good to know:
 - [`xync-image-upscale.json`](workflows/xync-image-upscale.json): drag into ComfyUI
 - [`xync-image-upscale-api.json`](workflows/xync-image-upscale-api.json): API format
 - [`xync-remove-background-api.json`](workflows/xync-remove-background-api.json): background removal, API format
+
+When **Deblur with upscale** is on, the app places the **Xync DeMoE Deblur** node before or after Kandinsky in the render graph.
 
 ---
 
@@ -118,7 +126,7 @@ Creativity is how much new detail the AI is allowed to invent.
 ### 4. Upscale
 Click **Upscale image**. You'll see the picture rebuild piece by piece, with a progress ring and the time so far. If someone else is already upscaling, you'll see your place in the queue. Click **Cancel** or press **Esc** to stop it.
 
-For blurry originals, enable **Deblur with upscale**. **Before upscale** is the default and processes fewer pixels. Choose **After upscale** to apply DeMoE to the finished image. Either order runs as a single workflow and saves one final PNG in History. In ComfyUI, the stage is named **Xync DeMoE Deblur**. Run `Install.bat -IncludeDeMoE` to install its model.
+For blurry originals, enable **Deblur with upscale** and choose a blur type. **Before upscale** is the default and processes fewer pixels. Choose **After upscale** to apply DeMoE to the finished image. Either order runs as a single workflow and saves one final PNG in History. See [Deblur a photo](#8-deblur-a-photo-optional) for the available modes.
 
 ### 5. Compare and download
 Drag the divider left and right to compare **Original** and **Upscaled**. Scroll to zoom, or press **L** for a magnifier. When you're happy, click **Download PNG**.
@@ -130,14 +138,23 @@ Click **Remove background** under the image. The app cuts out the subject and sh
 
 ### 7. Restore or retouch a photo (optional)
 
-- **Restore old photo** is highlighted for likely black-and-white photos. Choose **Keep black and white** for contrast and scan-noise cleanup, or **Add color with DDColor** for estimated colors. Run `Install.bat` if the color model is missing. [DDColor examples](https://github.com/piddnad/DDColor)
+- **Restore old photo** is highlighted for likely black-and-white photos. Choose **Black and white** for contrast and scan-noise cleanup, or **Add color** to estimate colors with DDColor. [DDColor examples](https://github.com/piddnad/DDColor)
 - **Retouch** opens an editor with exposure, contrast, saturation, warmth, shadows, and highlights. **Auto retouch · RSFNet** applies the suggested adjustments. You can change their strength, see where the model applies the filters, and fine-tune the result. Install the academic and non-commercial RSFNet checkpoint with `Install.bat -IncludeRSFNet`. [RSFNet terms and setup](https://github.com/Vicky0522/RSFNet) · [Paper examples](https://arxiv.org/html/2303.08682#A3)
 
 Restoration starts from the selected upscale. Adjust **Scan cleanup**, **Color intensity**, and **Face color**, or use the tone controls to fine-tune the result. DDColor starts with **Face color** at 65%. On an already colorized photo, open **Retouch** for the same face control. Drag the divider to compare, scroll or use **−** and **+** to zoom, and drag the image to pan. **Save to History** adds a full-size PNG as a new entry. The editor supports up to 64 megapixels.
 
 ### 8. Deblur a photo (optional)
 
-Select **Deblur** in the sidebar. Choose **Auto**, **Defocus**, **Low-Light**, **Global-Motion**, **Synth-Global-Motion**, or **Local-Motion**. Open a photo, use the current result, or select **Load example** for the chosen mode. **Deblur image** saves a same-size PNG in History and opens the before-and-after comparison.
+Select **Deblur** in the sidebar to process a photo at its current size. Open a photo, use the current result, or select **Load example** for the chosen mode. Click **Deblur image** or **Deblur result** to open the comparison and save a PNG in History.
+
+| Blur type | When to use it |
+|---|---|
+| **Auto** | Let DeMoE pick the mode |
+| **Defocus** | Missed focus or soft lens blur |
+| **Low-Light** | Blur in dim or night photos |
+| **Global-Motion** | Camera shake across the frame |
+| **Synth-Global-Motion** | Try the model trained on simulated camera shake |
+| **Local-Motion** | A moving subject or a blurred region |
 
 Deblur runs locally on an NVIDIA GPU when available and supports images up to 64 megapixels. Install CIDAUT's DeMoE model and official examples with `Install.bat -IncludeDeMoE`. [DeMoE model and non-commercial license](https://huggingface.co/Cidaut/DeMoE)
 
@@ -174,6 +191,22 @@ Graphics memory stayed under 13 GB in every test. Full report: [docs/BENCHMARK.m
 
 ![Old black-and-white photo of vehicles, before and after 4x](docs/screenshots/compare-vehicles.jpg)
 
+### Historical photo detail at 4×
+
+**1600 × 1393 → 6400 × 5572.** The comparison is zoomed in on faces and fabric. Original on the left, upscale on the right.
+
+![Zoomed comparison of a historical group photo, from a blurry grayscale original to a detailed grayscale upscale](docs/screenshots/compare-historical-group-detail.png)
+
+### Upscaled and colorized photos
+
+**Vehicles, 640 × 640 → 2560 × 2560.** Black-and-white original on the left, 4× upscale with DDColor on the right.
+
+![Before-and-after comparison of a black-and-white vehicle photo and its colorized 4× upscale](docs/screenshots/compare-colorized-vehicles.png)
+
+**Dinner scene, 1200 × 800 → 4800 × 3200.** Black-and-white original on the left, 4× upscale with DDColor on the right.
+
+![Before-and-after comparison of a black-and-white dinner photo and its colorized 4× upscale](docs/screenshots/compare-colorized-dinner.png)
+
 ---
 
 ## 📜 Credits
@@ -185,3 +218,7 @@ Xync-image-upscale is built on the work of:
 - **ComfyUI** by [Comfy Org](https://github.com/comfyanonymous/ComfyUI) (GPL-3.0)
 - **BiRefNet** by [ZhengPeng7](https://huggingface.co/ZhengPeng7/BiRefNet), packaged by [Comfy-Org](https://huggingface.co/Comfy-Org/BiRefNet) (MIT)
 - **FLUX.1 VAE**, packaged by [Comfy-Org](https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged)
+- **DDColor** by Kang et al. [Colorization model](https://github.com/piddnad/DDColor)
+- **YuNet** from OpenCV Zoo. [Face detection model](https://huggingface.co/opencv/face_detection_yunet)
+- **DeMoE** by Feijoo et al. and CIDAUT. [Deblur model and license](https://huggingface.co/Cidaut/DeMoE)
+- **RSFNet** by Ouyang et al. [Retouch model and terms](https://github.com/Vicky0522/RSFNet)
