@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Xync-image-upscale</title>
-  <link rel="stylesheet" href="/assets/style.css?v=14">
-  <script defer src="/assets/components.js?v=14"></script>
+  <link rel="stylesheet" href="/assets/style.css?v=17">
+  <script defer src="/assets/components.js?v=16"></script>
   <script defer src="/assets/models-button.js?v=2"></script>
-  <script defer src="/assets/studio.js?v=14"></script>
+  <script defer src="/assets/studio.js?v=18"></script>
   <script defer src="/assets/analytics.js?v=9"></script>
 </head>
 <body>
@@ -16,6 +16,11 @@
       <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></span>
       <h1>Xync<em>-image-upscale</em></h1>
     </div>
+    <nav class="tool-tabs" role="tablist" aria-label="Image tools">
+      <button type="button" role="tab" data-tool="upscale" id="tool-upscale" aria-selected="true" aria-controls="tool-workspace">Upscale</button>
+      <button type="button" role="tab" data-tool="deblur" id="tool-deblur" aria-selected="false" tabindex="-1" aria-controls="tool-workspace">Deblur</button>
+      <button type="button" role="tab" data-tool="background" id="tool-background" aria-selected="false" tabindex="-1" aria-controls="tool-workspace">Remove background</button>
+    </nav>
     <div class="top-actions">
       <div class="engine" role="status"><span id="engine-light"></span><span id="engine">Starting engine…</span></div>
       <span id="models-slot" data-xync-models></span>
@@ -29,24 +34,20 @@
       </button>
     </div>
   </header>
-  <main class="workbench">
+  <main class="workbench" id="tool-workspace" role="tabpanel" aria-labelledby="tool-upscale">
     <form class="settings" id="settings" aria-labelledby="settings-title">
       <h2 id="settings-title" class="visually-hidden">Settings</h2>
       <div class="fields">
-        <div class="pill sidebar-tools" role="group" aria-label="Image tools">
-          <button type="button" id="tool-upscale" aria-pressed="true">Upscale</button>
-          <button type="button" id="tool-deblur" aria-pressed="false">Deblur</button>
-        </div>
         <section class="card">
           <div class="card-title"><span class="step">1</span>Source</div>
-          <input class="visually-hidden" type="file" id="image-file" accept="image/png,image/jpeg,image/webp">
+          <input class="visually-hidden" type="file" id="image-file" accept=".png,.jpg,.jpeg,.webp,.bmp,.avif">
           <label class="source-button" for="image-file">
             <span class="source-thumb" id="source-thumb" aria-hidden="true"><i data-icon="plus"></i></span>
-            <span><strong id="file-name">Choose image</strong><small id="source-detail">PNG, JPEG or WebP</small></span>
+            <span><strong id="file-name">Choose image</strong><small id="source-detail">PNG, JPEG, WebP, BMP or AVIF</small></span>
           </label>
         </section>
 
-        <fieldset class="card" data-upscale-only>
+        <fieldset class="card" data-tool-panel="upscale">
           <legend class="card-title"><span class="step">2</span>Scale</legend>
           <div class="segments">
             <label><input type="radio" name="factor" value="1"><span><b>1×</b><small>Enhance</small></span></label>
@@ -56,7 +57,7 @@
           <p id="scale-note" class="hint">Double the image dimensions.</p>
         </fieldset>
 
-        <section class="card" data-upscale-only>
+        <section class="card" data-tool-panel="upscale">
           <div class="card-title"><span class="step">3</span>Creativity</div>
           <div class="quality-presets" role="group" aria-label="Creativity presets">
             <button type="button" data-creativity="2"><i aria-hidden="true">◎</i><span>Faithful</span></button>
@@ -75,7 +76,7 @@
           </div>
         </section>
 
-        <section class="card mask-settings" data-upscale-only>
+        <section class="card mask-settings" data-tool-panel="upscale">
           <label class="switch"><input type="checkbox" id="protect"><span class="track" aria-hidden="true"></span><span>Protect details</span></label>
           <div id="mask-settings" hidden>
             <button type="button" id="edit-mask" aria-pressed="false" disabled>Paint mask</button>
@@ -85,7 +86,12 @@
           </div>
         </section>
 
-        <section class="card" data-upscale-only>
+        <section class="card" data-tool-panel="upscale">
+          <label class="switch"><input type="checkbox" id="chroma-denoise"><span class="track" aria-hidden="true"></span><span>Reduce color noise</span></label>
+          <p class="hint">Lightly clean colored speckles before upscaling.</p>
+        </section>
+
+        <section class="card" data-tool-panel="upscale">
           <label class="switch"><input type="checkbox" id="upscale-deblur" aria-controls="upscale-deblur-options"><span class="track" aria-hidden="true"></span><span>Deblur with upscale</span></label>
           <div id="upscale-deblur-options" hidden>
             <div class="segments deblur-modes" role="group" aria-label="Deblur order">
@@ -105,13 +111,13 @@
           </div>
         </section>
 
-        <section class="card" data-upscale-only>
+        <section class="card" data-tool-panel="upscale">
           <label for="notes" class="row-label">Prompt / notes <span>Optional</span></label>
           <textarea id="notes" rows="3" maxlength="1000" placeholder="Add a note for this upscale…" aria-describedby="notes-help"></textarea>
           <p id="notes-help" class="hint">Saved with the PNG metadata.</p>
         </section>
 
-        <fieldset class="card" id="deblur-settings" hidden>
+        <fieldset class="card" id="deblur-settings" data-tool-panel="deblur" hidden>
           <legend class="card-title">Blur type</legend>
           <div class="segments deblur-modes">
             <label><input type="radio" name="blur" value="auto" checked><span><b>Auto</b></span></label>
@@ -128,6 +134,10 @@
           <button id="deblur-example" type="button" class="btn btn--ghost">Load example</button>
         </fieldset>
 
+        <section class="card" data-tool-panel="background" hidden>
+          <div class="card-title">Background</div>
+          <p class="hint">Choose a source image or a History result. Keep and Removed are saved together in History.</p>
+        </section>
       </div>
       <div class="submit">
         <div class="submit-meta"><span id="target-size">—</span><span id="run-estimate"></span></div>
@@ -141,11 +151,13 @@
         <label id="placeholder" for="image-file">
           <span class="drop-icon" aria-hidden="true"><i data-icon="upload"></i></span>
           <strong>Drop an image to begin</strong>
-          <small>or click to browse · PNG, JPEG, WebP</small>
+          <small>or click to browse · PNG, JPEG, WebP, BMP, AVIF · under 30 MB</small>
         </label>
         <div id="stage" hidden>
           <img id="original" alt="Original image" draggable="false">
+          <div class="detail-layer" id="original-detail" aria-hidden="true"></div>
           <img id="result" alt="Upscaled image" draggable="false" hidden>
+          <div class="detail-layer" id="result-detail" aria-hidden="true"></div>
           <canvas id="mask-canvas" aria-hidden="true" hidden></canvas>
           <div id="tile-grid" aria-hidden="true"></div>
         </div>
@@ -158,9 +170,22 @@
             <span class="chip" id="dimensions">No image selected</span>
             <p id="status" class="chip status" role="status"></p>
           </div>
-          <a id="download" class="btn btn--outline" hidden>
-            <i data-icon="download"></i>Download PNG
-          </a>
+          <details id="export-menu" hidden>
+            <summary class="btn btn--outline"><i data-icon="download"></i>Download</summary>
+            <div class="export-panel">
+              <label id="export-version-label" for="export-version" hidden>Background version</label>
+              <select id="export-version" hidden><option value="keep">Keep background</option><option value="removed">Removed background</option></select>
+              <a id="download" class="btn btn--outline" hidden>Original PNG</a>
+              <label for="export-mode">Compressed export</label>
+              <select id="export-mode">
+                <option value="adaptive">Fit size target</option>
+                <option value="quality">High quality · flexible size</option>
+              </select>
+              <button type="button" data-export="avif" disabled>Download AVIF</button>
+              <button type="button" data-export="webp" disabled>Download WebP</button>
+              <span id="export-status" role="status"></span>
+            </div>
+          </details>
         </div>
 
         <div id="canvas-progress" class="loading-overlay" hidden>

@@ -7,12 +7,14 @@
     server.ps1 status     Show whether it is running.
 
   Add -NoBrowser to start/restart to skip opening the browser.
+  Add -QuickTunnel to start/restart for temporary, password-protected remote access.
   Output goes to server.log and comfy.log in this folder.
 #>
 param(
     [ValidateSet("start", "stop", "restart", "status")]
     [string]$Action = "status",
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$QuickTunnel
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,6 +39,35 @@ function Get-Status {
     } catch {
         return $null
     }
+}
+
+function Get-QuickTunnel {
+    try {
+        Invoke-RestMethod "$Url/quick-tunnel" -TimeoutSec 3
+    } catch {
+        return $null
+    }
+}
+
+function Show-QuickTunnel {
+    $details = Get-QuickTunnel
+    if (-not $details) {
+        Say "Quick Tunnel is disabled. Run server.ps1 restart -QuickTunnel to enable it." Yellow
+        exit 1
+    }
+    $deadline = (Get-Date).AddSeconds(45)
+    while (-not $details.url -and -not $details.error -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+        $details = Get-QuickTunnel
+    }
+    if (-not $details.url) {
+        if ($details.error) { Say $details.error Red }
+        else { Say "Quick Tunnel is still connecting. See .runtime\cloudflared.log." Yellow }
+        exit 1
+    }
+    Say "Quick Tunnel  $($details.url)" Green
+    Say "Username      $($details.username)"
+    Say "Password      $($details.password)"
 }
 
 function Get-PortOwner($port) {
@@ -77,6 +108,7 @@ function Wait-Until($seconds, [scriptblock]$condition) {
 function Start-App {
     if (Get-Status) {
         Say "Already running at $Url" Green
+        if ($QuickTunnel) { Show-QuickTunnel }
         if (-not $NoBrowser) { Start-Process $Url }
         return
     }
@@ -86,6 +118,7 @@ function Start-App {
     }
     Stop-Leftovers   # e.g. an engine left behind by a crash would block the engine port
     $env:UPSCALE_SKIP_BROWSER = "1"
+    $env:UPSCALE_QUICK_TUNNEL = if ($QuickTunnel) { "1" } else { "0" }
     Start-Process -FilePath $Python -ArgumentList "-s", "`"$Root\server.py`"" -WorkingDirectory $Root `
         -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Root "server.log") -RedirectStandardError (Join-Path $Root "server.err.log")
     Say "Starting..."
@@ -94,6 +127,7 @@ function Start-App {
         exit 1
     }
     Say "Running at $Url" Green
+    if ($QuickTunnel) { Show-QuickTunnel }
     if (-not $NoBrowser) { Start-Process $Url }
     if (Wait-Until 180 { (Get-Status).ready }) {
         Say "Engine ready." Green
@@ -129,5 +163,6 @@ switch ($Action) {
     "status" {
         $state = Get-Status
         if ($state) { Say "Running at $Url ($($state.message))" Green } else { Say "Not running." }
+        if ($state -and $QuickTunnel) { Show-QuickTunnel }
     }
 }

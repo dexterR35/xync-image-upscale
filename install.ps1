@@ -252,6 +252,14 @@ if ((Test-Path $Downloads) -and -not (Get-ChildItem $Downloads -Recurse -File -F
     Remove-Item -Recurse -Force $Downloads -ErrorAction SilentlyContinue
 }
 
+Step "GPU AVIF exporter"
+& (Join-Path $Root "install-avif.ps1")
+
+Step "Large image previews"
+$previewLibs = Join-Path $Root ".runtime\preview-libs"
+& $Python -s -m pip install --upgrade --target $previewLibs --no-warn-script-location "pyvips[binary]==3.2.0"
+if ($LASTEXITCODE -ne 0) { Fail "Could not install the History preview library." }
+
 Step "Done"
 Ok "Xync-image-upscale is ready. Double-click 'Start Upscale.bat' to launch it."
 if ($ComfyDir -ne [IO.Path]::GetFullPath((Join-Path $Root "..\ComfyUI_windows_portable_nvidia\ComfyUI_windows_portable"))) {

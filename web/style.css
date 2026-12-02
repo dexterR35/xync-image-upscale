@@ -154,8 +154,15 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 /* ---------- Sidebar ---------- */
 .settings { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line-soft); background: var(--bg-1) }
 .fields { flex: 1; overflow: auto; padding: 12px; display: grid; gap: 10px; align-content: start; scrollbar-width: thin; scrollbar-color: #2a2836 transparent }
-.sidebar-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); animation: none }
-.sidebar-tools button[aria-pressed="true"] { border-color: var(--purple); background: var(--purple-soft) }
+.tool-tabs { display: flex; padding: 3px; gap: 2px; border: 1px solid var(--line-mid); border-radius: 7px; background: var(--bg-1) }
+.tool-tabs button { white-space: nowrap; border-color: transparent; background: transparent; color: var(--ink-2) }
+.tool-tabs button[aria-selected="true"] { background: var(--purple-soft); color: var(--ink); border-color: var(--purple) }
+@media (max-width: 1000px) {
+  .top { height: auto; min-height: 84px; flex-wrap: wrap; padding: 6px 12px; gap: 4px }
+  .tool-tabs { order: 3; width: 100% }
+  .tool-tabs button { flex: 1 }
+  main.workbench { height: calc(100vh - 84px) }
+}
 .segments.deblur-modes { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 .segments.deblur-modes span { min-height: 37px; place-content: center; padding: 4px; text-align: center }
 .segments.deblur-modes b { font-size: 11px }
@@ -214,8 +221,11 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 /* Canvas image and mask */
 #stage { position: absolute; overflow: hidden; line-height: 0; pointer-events: none }
 #stage img { display: block; width: 100%; height: 100%; object-fit: fill }
-#result { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--split, 50%)) }
-:is(#result, #original).cutout { background: repeating-conic-gradient(#2b2a33 0 25%, #1c1b22 0 50%) 0 0 / 18px 18px }
+.detail-layer { position: absolute; inset: 0; pointer-events: none }
+.detail-layer img { position: absolute }
+#result, #result-detail { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--split, 50%)) }
+.preview:is(.editing-mask,.is-rendering) .detail-layer, #result[hidden] + #result-detail { display: none }
+#result, #original, .detail-layer img { background: repeating-conic-gradient(#2b2a33 0 25%, #1c1b22 0 50%) 0 0 / 18px 18px }
 #mask-canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .45 }
 
 :is(#divider, #photo-divider) { position: absolute; z-index: 2; cursor: ew-resize; touch-action: none; width: 36px; transform: translateX(-50%); display: grid; place-items: center }
@@ -232,6 +242,13 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 .hud { position: absolute; left: 14px; right: 14px; z-index: 4; display: flex; pointer-events: none }
 .hud > * { pointer-events: auto }
 .hud-top { top: 14px; justify-content: space-between; align-items: flex-start; gap: 10px }
+#export-menu { position: relative; flex-shrink: 0 }
+#export-menu summary { list-style: none }
+#export-menu summary::-webkit-details-marker { display: none }
+.export-panel { position: absolute; right: 0; top: calc(100% + 5px); z-index: 1; width: min(250px, 72vw); padding: 10px; display: grid; gap: 7px; background: var(--bg-1); border: 1px solid var(--line-hi); border-radius: var(--radius) }
+.export-panel label, #export-status { color: var(--ink-2); font-size: 12px }
+#export-status:empty { display: none }
+.export-panel select { width: 100% }
 .hud-bottom { bottom: 14px; flex-direction: column; align-items: center; gap: 8px }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0 }
 .chip.status:empty { display: none }
@@ -318,7 +335,7 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 #tile-grid i.built::before { opacity: 1; filter: none; transform: none }
 .preview.is-rendering #original { filter: saturate(.35) brightness(.4) blur(3px) }
 .preview.is-rendering #stage { outline: 1px solid rgba(139, 92, 246, .3); outline-offset: -1px }
-.preview.is-rendering :is(#result, #divider, #compare-labels, #comparison, #download, #loupe) { visibility: hidden }
+.preview.is-rendering :is(#result, #divider, #compare-labels, #comparison, #export-menu, #loupe) { visibility: hidden }
 .preview.scanning #stage::after { content: ""; position: absolute; inset-inline: 0; top: 0; height: 90px; z-index: 1;
   background: linear-gradient(180deg, transparent, rgba(139, 92, 246, .07) 70%, rgba(139, 92, 246, .18) 96%, rgba(196, 176, 255, .55) 99.5%, transparent);
   animation: scan-line 3.6s cubic-bezier(.45, 0, .55, 1) infinite }
@@ -379,10 +396,13 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 /* ---------- Responsive and motion ---------- */
 @media (max-width: 1100px) { :root { --sidebar-w: 260px; --history-w: 320px } }
 @media (max-width: 760px) {
+  .top-actions { flex-wrap: wrap; gap: 4px }
+  main.workbench { height: auto }
   body { overflow: auto }
   .workbench, .workbench.no-history { height: auto; display: flex; flex-direction: column }
   .preview { order: -1; height: 60vh }
   .history { max-height: 150px }
+  .no-history .history { display: none }
   #history-list { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 90px; overflow-x: auto }
   .engine span:last-child { display: none }
 }

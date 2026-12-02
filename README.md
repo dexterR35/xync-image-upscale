@@ -22,7 +22,8 @@
 - **Upscale** at 1×, 2× or 4× with Kandinsky ImageSR 2.0.
 - **Deblur** with DeMoE as a standalone tool or as a stage before or after upscale.
 - **Restore and colorize** old photos with DDColor, with controls for scan cleanup, color intensity, and face color.
-- **Retouch** a photo, remove its background, or reopen a saved result from History. Drag the comparison divider and zoom in to check details.
+- **Remove background** from an upload or a saved result. History keeps the original and the cutout together.
+- **Retouch and export** a saved photo. Compare it with the original at 1:1, then download a PNG, GPU-encoded AVIF, or WebP.
 
 ---
 
@@ -31,6 +32,7 @@
 1. Double-click **`Install.bat`** (first time only, takes a while: it downloads about 11 GB).
 2. Double-click **`Start Server.bat`**. The app opens in your browser at http://127.0.0.1:8012.
 3. Drop an image on the canvas, pick **2×** or **4×**, and click **Upscale image**.
+4. Open **Download** to save the result. Select **Fit size target** for a compact AVIF or WebP, or **Original PNG** for the saved pixels.
 
 That's it. The rest of this page explains each step in more detail.
 
@@ -60,6 +62,8 @@ The installer sets up ComfyUI next to the `upscale` folder and installs the mode
 | **Kandinsky ImageSR 2.0 model** | 8 GB | The AI that does the upscaling |
 | **FLUX.1 VAE** | 0.3 GB | Turns the model's output back into pixels |
 | **BiRefNet** | 0.4 GB | Removes backgrounds |
+| **av1gpu** | ~214 MB download | Encodes full-resolution AVIF files on the NVIDIA GPU |
+| **libvips and its Python bindings** | small | Generates History thumbnails and detail previews for large images |
 | **DDColor Tiny + YuNet** | ~122 MB | Colorization and face detection for the **Face color** adjustment |
 | **DeMoE + sample photos** *(optional)* | ~93 MB | Run `Install.bat -IncludeDeMoE` to enable Deblur |
 | **RSFNet** *(optional)* | ~65 MB | Run `Install.bat -IncludeRSFNet` to enable automatic retouching |
@@ -93,6 +97,8 @@ When **Deblur with upscale** is on, the app places the **Xync DeMoE Deblur** nod
 
 No black window stays open: the app runs quietly in the background. You can also stop it with the ⏻ button in the app's top bar.
 
+For temporary remote access, install `cloudflared` and run `.\server.ps1 start -QuickTunnel` in PowerShell. Use `restart -QuickTunnel` if the app is already running. The command displays the HTTPS address and generated login. The login grants access to the app and its saved images. Stopping the server closes the tunnel.
+
 ---
 
 ## 🎨 How to use it
@@ -100,7 +106,7 @@ No black window stays open: the app runs quietly in the background. You can also
 ![Comparing a portrait before and after](docs/screenshots/compare-portraits.jpg)
 
 ### 1. Add an image
-Drop a PNG, JPEG or WebP onto the canvas, or click it to choose a file.
+Drop a PNG, JPEG, WebP, BMP or AVIF onto the canvas, or click it to choose a file. Uploads must be under 30 MB (30,000,000 bytes). Both the source and the selected upscale must stay below 25,000 pixels on each side. Transparency is preserved, and CMYK inputs are converted to RGB for processing.
 
 ### 2. Choose the size
 
@@ -129,12 +135,20 @@ Click **Upscale image**. The loading panel shows the current status, elapsed tim
 For blurry originals, enable **Deblur with upscale** and choose a blur type. **Before upscale** is the default and processes fewer pixels. Choose **After upscale** to apply DeMoE to the finished image. Either order runs as a single workflow and saves one final PNG in History. See [Deblur a photo](#8-deblur-a-photo-optional) for the available modes.
 
 ### 5. Compare and download
-Drag the divider left and right to compare **Original** and **Upscaled**. Scroll to zoom, or press **L** for a magnifier. When you're happy, click **Download PNG**.
+At **Fit**, drag across the image to compare **Original** and **Upscaled**. Scroll or choose **1:1** to inspect detail. When zoomed, drag the image to pan or drag the divider to compare the same spot. History keeps a small thumbnail for each result. Large images open as a screen-sized overview, then load sharper crops where you zoom. Open **Download** for the saved result or a compressed copy.
+
+- **Original PNG** downloads the saved result, including its original pixels and embedded metadata.
+- **AVIF** encodes the full resolution on your NVIDIA GPU. Very large AVIFs (around 268 megapixels or more) can exceed a viewer's decoding limit.
+- **WebP** uses libwebp through Pillow. For results over 16,383 pixels on either side, the menu shows the proportionally reduced dimensions before export.
+
+**Fit size target** searches quality settings and measures the finished files. Both formats use a budget of 990,000 bytes per 3840 × 2160 pixels, with a 1 KB minimum. At 7680 × 4320 the budget is 3.96 MB. Choose **High quality · flexible size** for quality 95 with no size cap. Both compressed formats are lossy. Encoding starts when you choose a format and the resulting download is available for five minutes or until three newer exports finish.
+
+For source photos with colored speckles, switch on **Reduce color noise** before upscaling. This optional GPU filter gently smooths color while preserving luminance detail. The default is off.
 
 ![Black-and-white group photo before and after 4× upscaling](docs/screenshots/compare-group-photo.png)
 
 ### 6. Remove the background (optional)
-Click **Remove background** under the image. The app cuts out the subject and shows it on a checkerboard, which means transparent. Switch **Background: Keep / Removed** to compare, and Download saves whichever one is showing.
+Choose **Remove background** in the header to process an upload at its original size, or open a History result and remove its background. Both versions belong to one History entry. Switch **Keep / Removed** on the canvas or in **Download**, then save the selected version as PNG, AVIF or WebP. The checkerboard shows transparency. Upscaling a transparent source preserves its existing alpha channel.
 
 ### 7. Restore or retouch a photo (optional)
 
@@ -145,7 +159,7 @@ Restoration starts from the selected upscale. Adjust **Scan cleanup**, **Color i
 
 ### 8. Deblur a photo (optional)
 
-Select **Deblur** in the sidebar to process a photo at its current size. Open a photo, use the current result, or select **Load example** for the chosen mode. Click **Deblur image** or **Deblur result** to open the comparison and save a PNG in History.
+Select **Deblur** in the header to process a photo at its current size. Open a photo, use the current result, or select **Load example** for the chosen mode. Click **Deblur image** or **Deblur result** to open the comparison and save a PNG in History.
 
 | Blur type | When to use it |
 |---|---|

@@ -59,7 +59,13 @@ class ModelHub:
             if not todo:
                 self.state = {"state": "done", "file": None, "done": 0, "total": 0, "message": "All models are installed."}
                 return
-            need = sum(e.get("size") or 0 for e in todo)
+            need = 0
+            for entry in todo:
+                target = Path(self._target(entry))
+                partial = target.with_name(target.name + ".download")
+                size = entry.get("size") or 0
+                saved = partial.stat().st_size if partial.is_file() else 0
+                need += size - saved if saved <= size else size
             free = shutil.disk_usage(self.models_dir if self.models_dir.exists() else self.models_dir.anchor).free
             if need and free < need + HEADROOM:
                 self.state = {"state": "error", "file": None, "done": 0, "total": need,
@@ -88,22 +94,26 @@ class ModelHub:
         target.parent.mkdir(parents=True, exist_ok=True)
         part = target.with_name(target.name + ".download")
         offset = part.stat().st_size if part.is_file() else 0
-        request = urllib.request.Request(entry["url"], headers={"User-Agent": "xync-model-download"})
-        if offset:
-            request.add_header("Range", f"bytes={offset}-")
-        with urllib.request.urlopen(request, timeout=60) as response:
-            if offset and response.status != 206:
-                offset = 0  # server ignored the resume request: start over
-            mode = "ab" if offset else "wb"
-            last = 0.0
-            with part.open(mode) as out:
-                done = offset
-                while chunk := response.read(CHUNK):
-                    out.write(chunk)
-                    done += len(chunk)
-                    if time.monotonic() - last > 0.5:
-                        self._set(done=finished + done)
-                        last = time.monotonic()
+        expected = entry.get("size")
+        if expected and offset > expected:
+            offset = 0
+        if not expected or offset != expected:
+            request = urllib.request.Request(entry["url"], headers={"User-Agent": "xync-model-download"})
+            if offset:
+                request.add_header("Range", f"bytes={offset}-")
+            with urllib.request.urlopen(request, timeout=60) as response:
+                if offset and response.status != 206:
+                    offset = 0  # server ignored the resume request: start over
+                mode = "ab" if offset else "wb"
+                last = 0.0
+                with part.open(mode) as out:
+                    done = offset
+                    while chunk := response.read(CHUNK):
+                        out.write(chunk)
+                        done += len(chunk)
+                        if time.monotonic() - last > 0.5:
+                            self._set(done=finished + done)
+                            last = time.monotonic()
         size = part.stat().st_size
         if entry.get("size") and size != entry["size"]:
             raise ValueError(f"{target.name}: downloaded {size} bytes, expected {entry['size']}. Try again to resume.")

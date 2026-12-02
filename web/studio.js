@@ -20,6 +20,13 @@ const presets = [...form.querySelectorAll("[data-creativity]")];
 const notes = byId("notes");
 const split = byId("split");
 const download = byId("download");
+const exportMenu = byId("export-menu");
+const exportMode = byId("export-mode");
+const exportStatus = byId("export-status");
+const exportButtons = [...exportMenu.querySelectorAll("[data-export]")];
+let exportSource;
+let exportSizes;
+let exporting = false;
 const run = byId("run");
 const statusText = byId("status");
 const canvasProgress = byId("canvas-progress");
@@ -50,6 +57,7 @@ let maskHasPaint = false;
 // target is the <img> showing it ("result", "original" when there is no source, or null when too large to preview).
 let shown;
 let tool = "upscale";
+const toolTabs = [...document.querySelectorAll(".tool-tabs [data-tool]")];
 const blurResult = byId("deblur-use-result");
 const blurModes = {
   auto: ["Auto", "Let DeMoE choose the blur type."],
@@ -66,6 +74,10 @@ const upscaleBlurMode = byId("upscale-deblur-mode");
 const upscaleBlurOrder = () => form.querySelector('input[name="upscale-deblur-order"]:checked').value;
 
 const selectedFactor = () => form.querySelector('input[name="factor"]:checked').value;
+const uploadFormats = "PNG, JPEG, WebP, BMP or AVIF";
+const edgeLimit = 25000;
+const outputTooLarge = () => file && Math.max(originalPixels?.width || original.naturalWidth,
+  originalPixels?.height || original.naturalHeight) * Number(selectedFactor()) >= edgeLimit;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 let zoom = 1;
@@ -73,6 +85,62 @@ let panX = 0;
 let panY = 0;
 let view;
 let drag;
+let originalPixels;
+let resultPixels;
+
+// Keep only the visible native-resolution crop over each lightweight overview.
+// The crop stays anchored to the image while a new pan/zoom request is pending.
+function detailLayer(id) {
+  const layer = byId(id);
+  let key = "", pending, timer, loading = false;
+  async function load() {
+    if (loading || !pending) return;
+    loading = true;
+    const request = pending;
+    pending = null;
+    try {
+      const image = await decodeImage(request.url);
+      if (key !== request.url) return;
+      image.alt = "";
+      Object.assign(image.style, request.style);
+      layer.replaceChildren(image);
+    } catch {
+      // The overview remains usable if the file disappears during a detail request.
+      if (key === request.url) key = "";
+    } finally {
+      loading = false;
+      if (pending) load();
+    }
+  }
+  return (pixels, overview) => {
+    const scaled = pixels?.url && view && !stage.hidden && !overview.hidden && !editingMask && !busy &&
+      overview.naturalWidth && pixels.width > overview.naturalWidth &&
+      view.width * devicePixelRatio > overview.naturalWidth;
+    if (!scaled) {
+      clearTimeout(timer);
+      key = ""; pending = null;
+      layer.replaceChildren();
+      delete layer.dataset.source;
+      return;
+    }
+    if (layer.dataset.source !== pixels.url) layer.replaceChildren();
+    layer.dataset.source = pixels.url;
+    const {left, top, width, height, canvasWidth, canvasHeight} = view;
+    const x = Math.max(0, Math.floor(-left * pixels.width / width));
+    const y = Math.max(0, Math.floor(-top * pixels.height / height));
+    const w = Math.min(pixels.width, Math.ceil((canvasWidth - left) * pixels.width / width)) - x;
+    const h = Math.min(pixels.height, Math.ceil((canvasHeight - top) * pixels.height / height)) - y;
+    const url = pixels.url + "?region=" + [x, y, w, h].join(",");
+    if (key === url || w <= 0 || h <= 0) return;
+    key = url;
+    pending = {url, style: {left: 100*x/pixels.width+"%", top: 100*y/pixels.height+"%",
+      width: 100*w/pixels.width+"%", height: 100*h/pixels.height+"%"}};
+    clearTimeout(timer);
+    timer = setTimeout(load, 160);
+  };
+}
+const originalDetail = detailLayer("original-detail");
+const resultDetail = detailLayer("result-detail");
 
 function drawPreview() {
   if (!original.naturalWidth || stage.hidden) return;
@@ -80,7 +148,8 @@ function drawPreview() {
   const canvasHeight = dropzone.clientHeight;
   if (!canvasWidth || !canvasHeight) return;
   const fit = Math.min(canvasWidth / original.naturalWidth, canvasHeight / original.naturalHeight);
-  const nativeWidth = result.hidden ? original.naturalWidth : result.naturalWidth;
+  const nativeWidth = (result.hidden ? originalPixels?.width : resultPixels?.width) ||
+    (result.hidden ? original.naturalWidth : result.naturalWidth) || original.naturalWidth;
   const nativeZoom = nativeWidth / (original.naturalWidth * fit);
   const minZoom = Math.min(1, nativeZoom);
   const maxZoom = Math.max(16, nativeZoom);
@@ -102,6 +171,8 @@ function drawPreview() {
   zoomOut.disabled = zoom <= minZoom;
   const percent = Math.round(width / nativeWidth * 100);
   byId("zoom-level").value = zoom === 1 ? "Fit" : percent + "%";
+  originalDetail(originalPixels, original);
+  resultDetail(resultPixels, result);
   if (result.hidden) return;
   const splitX = visibleLeft + visibleWidth * Number(split.value) / 100;
   stage.style.setProperty("--split", (splitX - left) + "px");
@@ -133,6 +204,9 @@ function updateControls() {
     "2": "Double the image dimensions.",
     "4": "Quadruple the image dimensions."
   }[factor];
+  if (tool === "upscale" && outputTooLarge()) {
+    byId("scale-note").textContent = "The result would reach 25,000 pixels. Lower the scale or reduce the source dimensions.";
+  }
   const masked = protect.checked;
   byId("standard-creativity").hidden = masked;
   byId("masked-creativity").hidden = !masked;
@@ -157,33 +231,39 @@ function updateControls() {
   for (const range of form.querySelectorAll('input[type="range"]')) fillRange(range);
   formatDimensions();
   const deblurring = tool === "deblur";
+  const removing = tool === "background";
   byId("upscale-deblur-options").hidden = !upscaleDeblur.checked;
   byId("upscale-deblur-hint").textContent = upscaleBlurOrder() === "before"
     ? "Recommended for a blurry source. Processes fewer pixels."
     : "Deblurs the finished upscale. This can take longer.";
   byId("deblur-input").hidden = !deblurring || !shown || !file;
   byId("deblur-hint").textContent = blurModes[selectedBlur()][1];
-  if (deblurring) run.textContent = busy === "deblur" ? "Deblurring…" : "Deblur " + (deblurAsset() ? "result" : "image");
+  if (removing) run.textContent = busy === "background" ? "Removing background…" : shown?.cutoutUrl ? "Show cutout" : "Remove background";
+  else if (deblurring) run.textContent = busy === "deblur" ? "Deblurring…" : "Deblur " + (deblurAsset() ? "result" : "image");
   else run.textContent = busy === "upscale" ? upscaleDeblur.checked ? "Upscale + deblur…" : "Upscaling…"
     : (upscaleDeblur.checked ? "Upscale + deblur · " : "Upscale image · ") + factor + "×";
-  run.disabled = processing || previewLoading || (deblurring ? (!file && !deblurAsset())
-    : !ready || !file || (masked && !maskHasPaint));
+  run.disabled = processing || previewLoading || (removing ? (!file && !shown) || shown?.cut : deblurring ? (!file && !deblurAsset())
+    : !ready || !file || outputTooLarge() || (masked && !maskHasPaint));
   updateBgTools();
+  for (const tab of toolTabs) tab.disabled = processing;
 }
 
 function formatDimensions() {
   if (!original.naturalWidth || stage.hidden) return;
-  const width = original.naturalWidth;
-  const height = original.naturalHeight;
+  const width = originalPixels?.width || original.naturalWidth;
+  const height = originalPixels?.height || original.naturalHeight;
+  const rw = resultPixels?.width || result.naturalWidth;
+  const rh = resultPixels?.height || result.naturalHeight;
   byId("source-detail").textContent = width + " × " + height + " px";
   const deblurring = tool === "deblur";
-  const factor = deblurring ? 1 : Number(selectedFactor());
+  const factor = tool === "upscale" ? Number(selectedFactor()) : 1;
   const target = result.hidden ? width * factor + " × " + height * factor
-    : result.naturalWidth + " × " + result.naturalHeight;
-  byId("dimensions").textContent = width + " × " + height + " → " + target + " px";
+    : rw + " × " + rh;
+  byId("dimensions").textContent = !file && result.hidden ? width + " × " + height + " px"
+    : width + " × " + height + " → " + target + " px";
   const useOriginal = result.hidden || (deblurring && !deblurAsset());
-  const outW = useOriginal ? width * factor : result.naturalWidth;
-  const outH = useOriginal ? height * factor : result.naturalHeight;
+  const outW = useOriginal ? width * (file ? factor : 1) : rw;
+  const outH = useOriginal ? height * (file ? factor : 1) : rh;
   byId("target-size").textContent = "Output " + outW + " × " + outH;
   byId("run-estimate").textContent = (outW * outH / 1e6).toFixed(1) + " MP";
 }
@@ -193,14 +273,87 @@ function fillRange(range) {
   range.style.setProperty("--fill", ((Number(range.value) - min) / (max - min) * 100) + "%");
 }
 
+function sizeLabel(bytes) {
+  return bytes >= 100000 ? (bytes / 1e6).toFixed(2) + " MB" : Math.ceil(bytes / 1000) + " kB";
+}
+
+function updateExportButtons() {
+  for (const button of exportButtons) {
+    const format = button.dataset.export;
+    const size = exportSizes?.[format];
+    button.disabled = exporting || !size;
+    const target = size && exportMode.value === "adaptive" ? " · ≤ " + sizeLabel(size.bytes) : "";
+    button.textContent = format.toUpperCase() + (size ? ` · ${size.width} × ${size.height}${target}` : "");
+  }
+  exportMode.disabled = exporting;
+}
+
+function selectDownload(url) {
+  exportSource = url;
+  exportSizes = null;
+  exportMenu.open = false;
+  exportMenu.hidden = download.hidden = !url;
+  exportStatus.textContent = "";
+  if (url) download.href = url + "?download=1";
+  updateExportButtons();
+}
+
+exportMenu.addEventListener("toggle", async () => {
+  if (!exportMenu.open || !exportSource || exportSizes) return;
+  const url = exportSource;
+  try {
+    const sizes = await json(url + "/export");
+    if (url !== exportSource) return;
+    exportSizes = sizes;
+    updateExportButtons();
+  } catch (error) {
+    if (url === exportSource) exportStatus.textContent = error.message;
+  }
+});
+exportMenu.addEventListener("pointerdown", event => event.stopPropagation());
+exportMenu.addEventListener("wheel", event => event.stopPropagation());
+exportMode.addEventListener("change", updateExportButtons);
+for (const button of exportButtons) {
+  button.addEventListener("click", async () => {
+    if (exporting || !exportSource) return;
+    const url = exportSource;
+    const format = button.dataset.export;
+    exporting = true;
+    updateExportButtons();
+    exportStatus.textContent = `Encoding ${format.toUpperCase()}…`;
+    try {
+      const {id} = await json(url + "/export/" + format + "?mode=" + exportMode.value, {method: "POST"});
+      const path = "/exports/" + id;
+      while (true) {
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        const job = await json(path);
+        if (job.state === "failed") throw new Error(job.message);
+        if (job.state !== "ready") continue;
+        const link = document.createElement("a");
+        link.download = job.filename;
+        link.href = path + "?download=1";
+        link.textContent = "Save " + format.toUpperCase() + " · " + sizeLabel(job.size);
+        if (url === exportSource) exportStatus.replaceChildren(link);
+        link.click();
+        break;
+      }
+    } catch (error) {
+      if (url === exportSource) exportStatus.textContent = error.message;
+    } finally {
+      exporting = false;
+      updateExportButtons();
+    }
+  });
+}
+
 function showResult(url, compare = true) {
+  if (!url) resultPixels = null;
   const comparing = Boolean(url && compare);
   result.hidden = !comparing;
-  download.hidden = !url;
+  selectDownload(url);
   byId("comparison").hidden = !comparing;
   divider.hidden = !comparing;
   byId("compare-labels").hidden = !comparing;
-  if (url) download.href = url + "?download=1";
   if (!comparing) result.removeAttribute("src");
   drawPreview();
   formatDimensions();
@@ -285,9 +438,10 @@ async function uploadMask() {
   return result.mask;
 }
 
-function setSourceImage(selected, url, image) {
+function setSourceImage(selected, url, image, pixels = null) {
   if (sourceUrl) URL.revokeObjectURL(sourceUrl);
   sourceUrl = url;
+  originalPixels = pixels || {width: image.naturalWidth, height: image.naturalHeight};
   file = selected;
   shown = undefined;
   original.classList.remove("cutout");
@@ -307,6 +461,31 @@ async function decodeImage(url) {
   return image;
 }
 
+// Older servers and recently written files can lack an overview. Use the actual
+// asset when reasonably sized, or its thumbnail for a very large result.
+async function loadAssetPreview(url, width, height, source = false) {
+  const endpoint = url + (source ? "/source-preview" : "/preview");
+  try {
+    return {image: await decodeImage(endpoint), display: endpoint, endpoint};
+  } catch {
+    const raw = source ? url + "/source" : url;
+    const display = !source && width * height > 64000000 ? url + "/thumbnail" : raw;
+    return {image: await decodeImage(display), display, endpoint: null};
+  }
+}
+
+async function ensureUploadedImage() {
+  if (uploadedImage) return uploadedImage;
+  let body = file;
+  if (file.fullSource) {
+    const response = await fetch(file.fullSource);
+    if (!response.ok) throw new Error("The original source is unavailable.");
+    body = await response.blob();
+  }
+  uploadedImage = (await json("/upload", {method: "POST", body})).image;
+  return uploadedImage;
+}
+
 function beginPreview(message) {
   const current = ++selection;
   previewLoading = true;
@@ -324,9 +503,11 @@ function finishPreview(current) {
 
 async function chooseImage(selected) {
   if (!selected || busy) return;
-  if (!["image/png", "image/jpeg", "image/webp"].includes(selected.type) || selected.size >= 100 * 1024 * 1024) {
+  const allowed = selected.type ? ["image/png", "image/jpeg", "image/webp", "image/bmp", "image/x-bmp",
+    "image/x-ms-bmp", "image/avif"].includes(selected.type) : /\.(png|jpe?g|webp|bmp|avif)$/i.test(selected.name);
+  if (!allowed || selected.size >= 30000000) {
     byId("hud-top").hidden = false;
-    statusText.textContent = "Choose a PNG, JPEG or WebP image under 100 MB.";
+    statusText.textContent = allowed ? "Reduce the file to under 30 MB before uploading." : "Choose a " + uploadFormats + " image.";
     return;
   }
   const current = beginPreview("Loading image…");
@@ -334,15 +515,21 @@ async function chooseImage(selected) {
   try {
     const image = await decodeImage(url);
     if (current !== selection) return;
+    if (Math.max(image.naturalWidth, image.naturalHeight) >= edgeLimit) {
+      byId("hud-top").hidden = false;
+      statusText.textContent = "Reduce the image to under 25,000 pixels on each side before uploading.";
+      return;
+    }
     currentAsset = undefined;
     markCurrent();
     setSourceImage(selected, url, image);
     setMaskEditing(tool === "upscale" && protect.checked);
-    statusText.textContent = tool === "deblur" ? "Ready to deblur" : ready ? "Ready to upscale" : "Waiting for the engine";
+    statusText.textContent = tool === "background" ? "Ready to remove background"
+      : tool === "deblur" ? "Ready to deblur" : ready ? "Ready to upscale" : "Waiting for the engine";
   } catch {
     if (current === selection) {
       byId("hud-top").hidden = false;
-      statusText.textContent = "This image could not be opened.";
+      statusText.textContent = "This image could not be opened. Check the file format and reduce large images to under 25,000 pixels per side.";
     }
   } finally {
     if (sourceUrl !== url) URL.revokeObjectURL(url);
@@ -459,7 +646,8 @@ function setBusy(operation, message) {
   preview.classList.toggle("is-rendering", upscaling);
   preview.classList.remove("scanning");
   if (upscaling) {
-    const outputMegapixels = original.naturalWidth * original.naturalHeight * Number(selectedFactor()) ** 2 / 1e6;
+    const outputMegapixels = (originalPixels?.width || original.naturalWidth) *
+      (originalPixels?.height || original.naturalHeight) * Number(selectedFactor()) ** 2 / 1e6;
     upscaleProgress = {tiles: buildTiles(), timeConstant: 10 + outputMegapixels * 3};
     setUpscalePhase(uploadedImage ? "queue" : "upload");
   } else if (upscaleProgress) {
@@ -498,24 +686,33 @@ async function cancelJob() {
 async function requestCancel(id) {
   try {
     await json("/jobs/" + id + "/cancel", {method: "POST"});
-  } catch {
-    // The poll below still reports how the job ended.
+  } catch (error) {
+    if (activeJob?.id !== id) return;
+    activeJob.cancelled = false;
+    cancelRun.disabled = false;
+    cancelRun.lastChild.textContent = "Cancel";
+    statusText.textContent = error.message || "Cancellation failed. Try again.";
   }
 }
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (tool === "background") {
+    await removeBackground();
+    return;
+  }
   if (tool === "deblur") {
     await runDeblur();
     return;
   }
-  if (!file || busy || previewLoading || !ready || (protect.checked && !maskHasPaint)) return;
+  if (!file || busy || previewLoading || !ready || outputTooLarge() || (protect.checked && !maskHasPaint)) return;
   const masked = protect.checked;
   const options = {
     factor: selectedFactor(), notes: notes.value,
     creativity: Number((masked ? baseCreativity : creativity).value),
     // Engine settings (precision, decode, tiling, attention) are fixed server-side at best quality.
     source_name: file.name,
+    chroma_denoise: byId("chroma-denoise").checked,
   };
   if (upscaleDeblur.checked) {
     options.deblur_order = upscaleBlurOrder();
@@ -531,7 +728,7 @@ form.addEventListener("submit", async (event) => {
   cancelRun.lastChild.textContent = "Cancel";
   setBusy("upscale", uploadedImage ? "Queueing upscale…" : "Uploading image…");
   try {
-    uploadedImage ??= (await json("/upload", {method: "POST", body: file})).image;
+    await ensureUploadedImage();
     if (run.cancelled) throw new Cancelled();
     if (masked) {
       updateLoadingMessage("Preparing protection mask…");
@@ -546,10 +743,9 @@ form.addEventListener("submit", async (event) => {
     run.id = id;
     if (run.cancelled) {
       await requestCancel(id);
-      throw new Cancelled();
     }
     updateLoadingMessage("Waiting for the engine…");
-    for (let polls = 0; ; polls++) {
+    for (;;) {
       const job = await json("/jobs/" + id);
       if (job.state === "cancelled") throw new Cancelled();
       if (!run.cancelled) {
@@ -564,15 +760,14 @@ form.addEventListener("submit", async (event) => {
         }
       }
       if (job.state === "failed") throw new Error(job.message);
-      // A job removed from the queue before it started never reaches history.
-      if (run.cancelled && job.state === "running" && polls > 6) throw new Cancelled();
       if (job.state === "complete") {
         cancelRun.disabled = true;
         setUpscalePhase("complete");
         updateLoadingMessage("Loading result preview…");
-        result.src = job.url;
         try {
-          await result.decode();
+          const asset = await loadAssetPreview(job.url, job.width, job.height);
+          resultPixels = {width: job.width || asset.image.naturalWidth, height: job.height || asset.image.naturalHeight, url: asset.endpoint};
+          result.src = asset.display;
         } catch {
           showResult(job.url, false);
           setShown(job.name, job.url, null, null);
@@ -590,7 +785,7 @@ form.addEventListener("submit", async (event) => {
       await new Promise((resolve) => setTimeout(resolve, 850));
     }
   } catch (error) {
-    statusText.textContent = error instanceof Cancelled || run.cancelled
+    statusText.textContent = error instanceof Cancelled
       ? "Upscale cancelled" : error.message;
   } finally {
     activeJob = undefined;
@@ -623,6 +818,7 @@ original.addEventListener("load", () => {
   drawPreview();
   formatDimensions();
 });
+result.addEventListener("load", () => { drawPreview(); formatDimensions(); });
 new ResizeObserver(drawPreview).observe(dropzone);
 form.addEventListener("input", updateControls);
 protect.addEventListener("change", () => setMaskEditing(protect.checked && Boolean(file)));
@@ -668,7 +864,9 @@ dropzone.addEventListener("wheel", (event) => {
 dropzone.addEventListener("pointerdown", (event) => {
   if (!view || busy || previewLoading || drag || event.button !== 0) return;
   const painting = editingMask && !event.shiftKey;
-  const movingDivider = !editingMask && divider.contains(event.target);
+  if (event.target.closest(".hud, button, input, select, a, label")) return;
+  const movingDivider = !editingMask && !result.hidden && (divider.contains(event.target) ||
+    !dropzone.classList.contains("can-pan"));
   if (!painting && !movingDivider && !dropzone.classList.contains("can-pan")) return;
   if (painting) {
     const rect = dropzone.getBoundingClientRect();
@@ -681,6 +879,11 @@ dropzone.addEventListener("pointerdown", (event) => {
   if (painting) drag.point = strokeMask(event);
   dropzone.classList.toggle("panning", !painting && !movingDivider);
   dropzone.setPointerCapture(event.pointerId);
+  if (movingDivider) {
+    const x = event.clientX - dropzone.getBoundingClientRect().left;
+    split.value = clamp((x - view.visibleLeft) / view.visibleWidth * 100, 0, 100);
+    drawPreview();
+  }
 });
 
 dropzone.addEventListener("pointermove", (event) => {
@@ -751,7 +954,20 @@ function updateLoupe(event) {
   loupe.style.top = y + "px";
   loupe.style.backgroundSize = `${view.width * loupePower}px ${view.height * loupePower}px`;
   loupe.style.backgroundPosition = `${size / 2 - ix * loupePower}px ${size / 2 - iy * loupePower}px`;
-  const native = Math.round(view.width * loupePower / image.naturalWidth * 100);
+  const detail = byId(image === result ? "result-detail" : "original-detail").firstElementChild;
+  if (detail) {
+    const crop = detail.getBoundingClientRect();
+    const dx = event.clientX - crop.left, dy = event.clientY - crop.top;
+    const margin = size / (2 * loupePower);
+    if (dx >= margin && dy >= margin && dx < crop.width - margin && dy < crop.height - margin) {
+      loupe.dataset.src = "";
+      loupe.style.backgroundImage = `url("${detail.src}")`;
+      loupe.style.backgroundSize = `${crop.width * loupePower}px ${crop.height * loupePower}px`;
+      loupe.style.backgroundPosition = `${size / 2 - dx * loupePower}px ${size / 2 - dy * loupePower}px`;
+    }
+  }
+  const pixels = image === result ? resultPixels : originalPixels;
+  const native = Math.round(view.width * loupePower / (pixels?.width || image.naturalWidth) * 100);
   byId("loupe-label").textContent = (image === result ? result.alt : original.alt) + " · " + native + "%";
 }
 
@@ -774,7 +990,7 @@ const historyList = byId("history-list");
 const historyScroll = byId("history-scroll");
 const historySentinel = byId("history-sentinel");
 const historyStatus = byId("history-status");
-const HISTORY_CACHE = "history.firstPage";
+const HISTORY_CACHE = "history.firstPage.v2";
 let historyNext = 0;       // offset of the next page, or null when everything is loaded
 let historyLoading = false;
 let historyGeneration = 0; // bumps on reset so a slow "load more" cannot append to a fresh list
@@ -806,16 +1022,19 @@ async function deleteAsset(item, tile) {
   setTimeout(() => tile.remove(), 300);
   if (shown?.name === item.name) {
     // The canvas showed the deleted upscale: keep the local source image, drop the result.
-    if (shown.target === "original") {
+    if (shown.target !== "result" || file?.fullSource) {
       // No source was loaded, so the deleted image itself was on the canvas: clear it.
       file = undefined;
+      originalPixels = null;
+      sourceUrl = null;
+      original.removeAttribute("src");
       stage.hidden = true;
       byId("placeholder").hidden = false;
       byId("zoom-tools").hidden = true;
       byId("hud-top").hidden = true;
       dropzone.classList.remove("has-image", "can-pan");
       byId("file-name").textContent = "Choose image";
-      byId("source-detail").textContent = "PNG, JPEG or WebP";
+      byId("source-detail").textContent = uploadFormats;
       byId("source-thumb").classList.remove("has-image");
       byId("source-thumb").style.backgroundImage = "";
     }
@@ -828,10 +1047,13 @@ async function deleteAsset(item, tile) {
     updateControls();
   }
   statusText.textContent = "Deleted " + (item.source_name || item.name);
+  await loadHistory(true);
 }
 
 function renderHistory(items, {append = false, freshName} = {}) {
-  const tiles = items.map((item, i) => historyTile(item, i, item.name === freshName));
+  const present = append ? new Set(Array.from(historyList.querySelectorAll("[data-name]"), el => el.dataset.name)) : new Set();
+  const tiles = items.filter(item => !present.has(item.name)).map((item, i) => historyTile(item, i, item.name === freshName));
+  if (tiles.length) historyList.querySelector(".history-empty")?.remove();
   if (append) historyList.append(...tiles);
   else historyList.replaceChildren(...tiles);
   if (!append && !items.length) historyList.append(UI.el("li", {class: "history-empty", text: "No saved images yet"}));
@@ -866,16 +1088,21 @@ async function loadHistory(reset = true, freshName) {
 }
 
 function fillHistory() {
-  if (historyNext == null || historyLoading) return;
+  if (historyNext == null || historyLoading || document.querySelector(".workbench.no-history")) return;
+  if (matchMedia("(max-width: 760px)").matches) {
+    if (historyList.scrollWidth - historyList.clientWidth - historyList.scrollLeft < 400) loadHistory(false);
+    return;
+  }
   const view = historyScroll.getBoundingClientRect();
   if (historySentinel.getBoundingClientRect().top < view.bottom + 400) loadHistory(false);
 }
 
 new IntersectionObserver((entries) => {
-  if (entries.some((entry) => entry.isIntersecting)) loadHistory(false);
+  if (entries.some((entry) => entry.isIntersecting)) fillHistory();
 }, {root: historyScroll, rootMargin: "0px 0px 400px 0px"}).observe(historySentinel);
 // Backup trigger: a cheap position check on scroll and resize.
 historyScroll.addEventListener("scroll", fillHistory, {passive: true});
+historyList.addEventListener("scroll", fillHistory, {passive: true});
 window.addEventListener("resize", fillHistory);
 
 function markCurrent() {
@@ -884,50 +1111,51 @@ function markCurrent() {
   }
 }
 
-async function openAsset(item, message) {
+async function openAsset(item, message, preferCut) {
   if (busy) return;
   const current = beginPreview("Loading History preview…");
   const url = "/library/" + encodeURIComponent(item.name);
-  const resultReady = decodeImage(url).then(() => true, () => false);
-  let originalUrl;
+  const cut = Boolean(item.cutout && (preferCut ?? UI.store.get("cut." + item.name, true)));
+  const selected = cut ? "/library/" + encodeURIComponent(item.cutout) : url;
+  const resultReady = loadAssetPreview(selected, item.width, item.height).catch(() => null);
   try {
     let source;
     if (item.source || item.source_asset) {
       try {
-        const response = await fetch(url + "/source");
-        if (!response.ok) throw new Error("Source unavailable");
-        const blob = await response.blob();
-        if (current !== selection) return;
         const name = item.source_name || item.name.replace(/_\.png$/, "") + " · source";
-        originalUrl = URL.createObjectURL(blob);
-        const image = await decodeImage(originalUrl);
-        source = {file: new File([blob], name, {type: blob.type}), image};
+        const {image, display, endpoint} = await loadAssetPreview(url, ...(item.source_size || [0, 0]), true);
+        source = {file: {name, fullSource: url + "/source"}, image, display, pixels: {
+          width: item.source_size?.[0] || image.naturalWidth,
+          height: item.source_size?.[1] || image.naturalHeight, url: endpoint}};
       } catch {
         // A saved result is still viewable if its source was moved or deleted.
       }
     }
     const decoded = await resultReady;
+    const display = decoded?.display;
     if (current !== selection) return;
     currentAsset = item.name;
     markCurrent();
     if (item.kind === "upscale") {
+      byId("chroma-denoise").checked = Boolean(item.chroma_denoise);
       upscaleDeblur.checked = Boolean(item.deblur_order);
       const order = item.deblur_order === "after" ? "after" : "before";
       form.querySelector(`input[name="upscale-deblur-order"][value="${order}"]`).checked = true;
       upscaleBlurMode.value = Object.hasOwn(blurModes, item.deblur_mode) ? item.deblur_mode : "auto";
     }
     if (source) {
-      setSourceImage(source.file, originalUrl, source.image);
+      setSourceImage(source.file, source.display, source.image, source.pixels);
       uploadedImage = item.source;
       if (item.factor) form.querySelector(`input[name="factor"][value="${item.factor}"]`).checked = true;
       if (item.creativity != null && !protect.checked) creativity.value = String(item.creativity);
-      if (item.notes) notes.value = item.notes;
+      notes.value = item.notes || "";
     } else {
       if (sourceUrl) URL.revokeObjectURL(sourceUrl);
       sourceUrl = file = uploadedImage = undefined;
+      originalPixels = {width: item.width, height: item.height, url: decoded?.endpoint};
       byId("file-name").textContent = byId("file-name").title = item.name;
       if (decoded) {
-        showPreview(url);
+        showPreview(display);
       } else {
         original.removeAttribute("src");
         stage.hidden = true;
@@ -943,14 +1171,17 @@ async function openAsset(item, message) {
     }
     setMaskEditing(false);
     const compare = Boolean(source && decoded);
-    if (compare) result.src = url;
-    showResult(url, compare);
+    resultPixels = {width: item.width, height: item.height, url: decoded?.endpoint};
+    if (compare) result.src = display;
+    showResult(selected, compare);
     setShown(item.name, url, item.cutout, decoded ? (compare ? "result" : "original") : null, item.kind);
+    shown.cut = cut;
+    if (cut) byId("compare-labels").lastElementChild.textContent = "Removed";
     if (compare) resetComparison();
     else if (decoded) original.decode().then(() => recommendRestoration(original, url)).catch(() => {});
-    statusText.textContent = decoded ? (message || item.name) : "PNG saved. Preview unavailable.";
+    statusText.textContent = !decoded ? "PNG saved. Preview unavailable."
+      : message || (source ? item.name : "Original unavailable · showing saved result");
   } finally {
-    if (originalUrl && originalUrl !== sourceUrl) URL.revokeObjectURL(originalUrl);
     finishPreview(current);
   }
 }
@@ -991,6 +1222,7 @@ function savePrefs() {
 function setHistoryOpen(open) {
   document.querySelector(".workbench").classList.toggle("no-history", !open);
   byId("history-toggle").setAttribute("aria-pressed", String(open));
+  if (open) requestAnimationFrame(fillHistory);
 }
 
 byId("history-toggle").addEventListener("click", () => {
@@ -1017,7 +1249,8 @@ function setShown(name, url, cutoutName, target, kind = "upscale") {
     cutoutUrl: cutoutName ? "/library/" + encodeURIComponent(cutoutName) : null};
   original.classList.remove("cutout");
   result.classList.remove("cutout");
-  const label = {retouched: "Retouched", restored: "Restored", colorized: "Colorized", deblurred: "Deblurred", repaired: "Repaired"}[kind] || "Upscaled";
+  const label = {background: "Keep", retouched: "Retouched", restored: "Restored", colorized: "Colorized", deblurred: "Deblurred", repaired: "Repaired"}[kind] || "Upscaled";
+  shown.label = label;
   byId("compare-labels").lastElementChild.textContent = label;
   result.alt = label + " image";
   if (target === "result") recommendRestoration(kind === "upscale" ? original : result, url);
@@ -1028,15 +1261,25 @@ function setShown(name, url, cutoutName, target, kind = "upscale") {
 function updateBgTools() {
   const bgTools = byId("bg-tools");
   const bgRemove = byId("bg-remove");
+  byId("export-version-label").hidden = byId("export-version").hidden = !shown?.cutoutUrl;
+  byId("export-version").value = shown?.cut ? "removed" : "keep";
+  byId("export-version").disabled = Boolean(busy) || previewLoading;
+  download.textContent = shown?.cut ? "Download cutout PNG" : "Original PNG";
   bgTools.hidden = !shown || Boolean(busy) || previewLoading || editingMask;
   byId("photo-tools").hidden = bgTools.hidden;
   if (bgTools.hidden) return;
   const restore = byId("photo-restore");
+  const pixels = shown.target === "original" ? originalPixels : resultPixels;
+  const tooLarge = pixels && pixels.width * pixels.height > 64000000;
+  restore.disabled = byId("photo-retouch").disabled = Boolean(tooLarge);
+  byId("photo-retouch").title = tooLarge ? "Photo editing supports up to 64 megapixels." : "";
   restore.classList.toggle("recommended", Boolean(shown.monochrome));
-  restore.title = shown.monochrome ? "Recommended for this black-and-white photo" : "";
+  restore.title = tooLarge ? "Photo editing supports up to 64 megapixels."
+    : shown.monochrome ? "Recommended for this black-and-white photo" : "";
   byId("bg-toggle").hidden = !shown.cutoutUrl;
-  bgRemove.hidden = Boolean(shown.cutoutUrl);
-  bgRemove.disabled = !ready;
+  bgRemove.hidden = Boolean(shown.cutoutUrl) || tool === "background";
+  bgTools.hidden = bgRemove.hidden && !shown.cutoutUrl;
+  bgRemove.disabled = Boolean(busy);
   byId("bg-keep").setAttribute("aria-pressed", String(!shown.cut));
   byId("bg-cut").setAttribute("aria-pressed", String(shown.cut));
 }
@@ -1044,18 +1287,31 @@ function updateBgTools() {
 async function applyCutout(current, on, token) {
   const url = on ? current.cutoutUrl : current.url;
   const image = current.target === "result" ? result : current.target === "original" ? original : null;
+  const pixels = current.target === "result" ? resultPixels : originalPixels;
+  let asset;
   if (image) {
     try {
-      await decodeImage(url);
+      asset = await loadAssetPreview(url, pixels?.width, pixels?.height);
     } catch {
-      throw new Error("The background preview could not be loaded.");
+      // The saved result can become visible in History before its preview is ready.
+      if (token !== selection) return;
+      const thumbnail = url + "/thumbnail";
+      try {
+        await decodeImage(thumbnail);
+        asset = {display: thumbnail, endpoint: url + "/preview"};
+      } catch {
+        throw new Error("Could not display this background version. Reopen the result from History to reload it.");
+      }
     }
   }
   if (selection !== token) return;
   current.cut = on;
-  download.href = url + "?download=1";
+  UI.store.set("cut." + current.name, on);
+  byId("compare-labels").lastElementChild.textContent = on ? "Removed" : current.label;
+  selectDownload(url);
   if (image) {
-    image.src = url;
+    if (pixels) pixels.url = asset.endpoint;
+    image.src = asset.display;
     image.classList.toggle("cutout", on);
   }
   loupe.dataset.src = "";
@@ -1076,46 +1332,65 @@ async function showCutout(on) {
 }
 
 async function removeBackground() {
-  if (!shown || busy || previewLoading) return;
+  if ((!shown && !file) || busy || previewLoading) return;
+  if (shown?.cutoutUrl) { await showCutout(true); return; }
   const current = shown;
+  let parent;
   setBusy("background", "Queueing background removal…");
   try {
-    const {id} = await json("/library/" + encodeURIComponent(current.name) + "/cutout", {method: "POST"});
-    for (;;) {
-      const job = await json("/jobs/" + id);
+    const reply = current ? await json(current.url + "/cutout", {method: "POST"})
+      : await json("/cutout", {method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({image: await ensureUploadedImage(), source_name: file.name})});
+    let cutoutUrl = reply.url;
+    while (!cutoutUrl) {
+      const job = await json("/jobs/" + reply.id);
       if (job.state === "failed" || job.state === "cancelled") throw new Error(job.message || "Background removal failed.");
       if (job.state === "queued") updateLoadingMessage(job.ahead ? `Waiting in queue · ${job.ahead} ahead` : "Waiting in queue…");
       if (job.state === "running") updateLoadingMessage("Removing background…");
       if (job.state === "complete") {
-        current.cutoutUrl = job.url;
+        cutoutUrl = job.url;
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, 700));
     }
-    loadHistory();
     updateLoadingMessage("Loading background preview…");
-    await applyCutout(current, true, selection);
+    if (current) {
+      current.cutoutUrl = cutoutUrl;
+      await applyCutout(current, true, selection);
+    } else {
+      parent = {...reply.item, cutout: decodeURIComponent(cutoutUrl.split("/").pop())};
+      UI.store.set("cut." + parent.name, true);
+    }
+    loadHistory(true, current?.name || parent.name);
     statusText.textContent = "Background removed";
   } catch (error) {
     statusText.textContent = error.message;
   } finally {
     setBusy();
   }
+  if (parent) await openAsset(parent, "Background removed", true);
 }
 
 byId("bg-remove").addEventListener("click", removeBackground);
 byId("bg-keep").addEventListener("click", () => showCutout(false));
 byId("bg-cut").addEventListener("click", () => showCutout(true));
+byId("export-version").addEventListener("change", async event => {
+  const current = shown;
+  await showCutout(event.target.value === "removed");
+  if (shown === current) exportMenu.open = true;
+});
 
 function selectTool(next) {
   if (busy) return;
   tool = next;
-  const deblurring = next === "deblur";
-  byId("tool-upscale").setAttribute("aria-pressed", String(!deblurring));
-  byId("tool-deblur").setAttribute("aria-pressed", String(deblurring));
-  for (const card of form.querySelectorAll("[data-upscale-only]")) card.hidden = deblurring;
-  byId("deblur-settings").hidden = !deblurring;
-  if (deblurring) setMaskEditing(false);
+  for (const tab of toolTabs) {
+    const active = tab.dataset.tool === next;
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    if (active) byId("tool-workspace").setAttribute("aria-labelledby", tab.id);
+  }
+  for (const card of form.querySelectorAll("[data-tool-panel]")) card.hidden = card.dataset.toolPanel !== next;
+  if (next !== "upscale") setMaskEditing(false);
   updateControls();
 }
 
@@ -1132,7 +1407,7 @@ async function runDeblur() {
       const base = asset.cut ? asset.cutoutUrl : asset.url;
       input = {asset: decodeURIComponent(base.split("/").pop()), source_name: asset.name};
     } else {
-      uploadedImage ??= (await json("/upload", {method: "POST", body: file})).image;
+      await ensureUploadedImage();
       input = {image: uploadedImage, source_name: file.name};
     }
     updateLoadingMessage("Deblurring with DeMoE…");
@@ -1151,8 +1426,17 @@ async function runDeblur() {
   loadHistory(true, item.name);
 }
 
-byId("tool-upscale").addEventListener("click", () => selectTool("upscale"));
-byId("tool-deblur").addEventListener("click", () => selectTool("deblur"));
+for (const [index, tab] of toolTabs.entries()) {
+  tab.addEventListener("click", () => selectTool(tab.dataset.tool));
+  tab.addEventListener("keydown", event => {
+    const offsets = {ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: toolTabs.length - 1};
+    if (!(event.key in offsets)) return;
+    event.preventDefault();
+    const next = toolTabs[(offsets[event.key] + toolTabs.length) % toolTabs.length];
+    next.focus();
+    selectTool(next.dataset.tool);
+  });
+}
 upscaleDeblur.addEventListener("change", updateControls);
 for (const order of form.querySelectorAll('input[name="upscale-deblur-order"]')) {
   order.addEventListener("change", updateControls);

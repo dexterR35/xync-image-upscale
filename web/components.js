@@ -104,10 +104,9 @@
       onClick: () => onOpen?.(item),
     },
       // Native lazy loading: thumbnails are only fetched as the tile scrolls near view.
-      item.thumbnail
-        ? el("img", {src: `/library/${encodeURIComponent(item.name)}/thumbnail`, alt: "", loading: "lazy", decoding: "async",
-            onLoad: (e) => e.target.classList.add("loaded"), onError: (e) => e.target.remove()})
-        : el("span", {class: "big", text: `${item.width}×${item.height}`}),
+      el("img", {src: `/library/${encodeURIComponent(item.name)}/thumbnail`, alt: "", loading: "lazy", decoding: "async",
+        onLoad: (e) => e.target.classList.add("loaded"),
+        onError: (e) => e.target.replaceWith(el("span", {class: "big", text: "Preview unavailable"}))}),
       edit || item.factor ? el("span", {class: "badge", text: edit || item.factor + "×"}) : null,
       item.cutout ? el("span", {class: "badge badge-cut", title: "Has a background-removed copy"}, icon("scissors")) : null);
     const remove = button({icon: "trash", variant: "icon danger", title: "Delete permanently",

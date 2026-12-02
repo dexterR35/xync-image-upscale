@@ -1,5 +1,5 @@
 import asyncio
-from functools import lru_cache
+from collections import deque
 import io
 import json
 import logging
@@ -13,16 +13,19 @@ import uuid
 import webbrowser
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
-from PIL import Image, PngImagePlugin, UnidentifiedImageError
+from PIL import Image, ImageCms, ImageOps, PngImagePlugin, UnidentifiedImageError
 
 
 ROOT = Path(__file__).resolve().parent
 # ComfyUI's embedded Python omits the script directory from its import path.
 sys.path.insert(0, str(ROOT))
 import photo_edits
+import previews
+from image_exports import Exports, export_sizes
 import rsfnet
 from modelhub import ModelHub
 import deblur
+from quick_tunnel import QuickTunnel
 
 COMFY = Path(sys.executable).resolve().parents[1]
 PORT = 8012
@@ -40,9 +43,10 @@ MASK_NAME = re.compile(r"protect_[0-9a-f]{32}\.png")
 MASK_EDGE = 1536
 INPUT = ROOT / "input"
 OUTPUT = ROOT / "output"
-FORMATS = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}
-MAX_UPLOAD = 100 * 1024 * 1024
-EDIT_STEM = r"(?:Retouched|Restored|Colorized|Deblurred|Repaired)_[0-9a-f]{32}"
+FORMATS = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "BMP": ".bmp", "AVIF": ".avif"}
+MAX_UPLOAD = 30_000_000
+MAX_EDGE = 25_000
+EDIT_STEM = r"(?:Retouched|Restored|Colorized|Deblurred|Repaired|Background)_[0-9a-f]{32}"
 ASSET_NAME = re.compile(rf"(?:Upscale_\d+_|{EDIT_STEM})\.png")
 CUTOUT_NAME = re.compile(rf"(?:Upscale_\d+|{EDIT_STEM})_cutout_\d+_\.png")
 BG_MODEL = "birefnet.safetensors"
@@ -61,20 +65,36 @@ SECURITY_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 STATE = web.AppKey("studio", dict)
+TUNNEL = web.AppKey("quick_tunnel", QuickTunnel)
+EXPORTS = web.AppKey("exports", Exports)
 
 
 @web.middleware
-async def local_requests(request, handler):
+async def trusted_requests(request, handler):
+    tunnel = request.app.get(TUNNEL)
+    remote = tunnel is not None and tunnel.receives(request)
+    if request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"} and not (
+            remote and request.method in {"GET", "HEAD"} and request.path == "/"
+            and request.headers.get("Sec-Fetch-Mode") == "navigate"
+            and request.headers.get("Sec-Fetch-Dest") == "document"):
+        raise web.HTTPForbidden()
+    if remote:
+        if handler in (shutdown, models_download, tunnel.details):
+            raise web.HTTPForbidden()
+        tunnel.authorize(request)
+        return await handler(request)
     origin = request.headers.get("Origin")
-    if (request.host != f"127.0.0.1:{PORT}" or (origin and origin != URL)
-            or request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}):
+    if request.host != f"127.0.0.1:{PORT}" or (origin and origin != URL):
         raise web.HTTPForbidden()
     return await handler(request)
 
 
 async def secure_response(request, response):
     response.headers.update(SECURITY_HEADERS)
-    if request.path == "/" or request.path.startswith("/assets/"):
+    tunnel = request.app.get(TUNNEL)
+    if tunnel and tunnel.receives(request):
+        response.headers["Cache-Control"] = "no-store"
+    elif request.path == "/" or request.path.startswith("/assets/"):
         # Always revalidate the app's own files so an update never shows a stale page or script.
         response.headers["Cache-Control"] = "no-cache"
 
@@ -130,18 +150,54 @@ async def status(request):
     return web.json_response({"ready": not missing, "message": message})
 
 
-async def upload(request):
-    data = await request.read()
+def store_upload(data):
+    filename = uuid.uuid4().hex
     try:
-        with Image.open(io.BytesIO(data)) as image:
-            suffix = FORMATS.get(image.format)
-            if not suffix:
-                raise web.HTTPBadRequest(text="Choose a PNG, JPEG or WebP image.")
-            image.verify()
-    except (UnidentifiedImageError, OSError, SyntaxError, Image.DecompressionBombError):
+        with Image.open(io.BytesIO(data), formats=list(FORMATS)) as image:
+            if max(image.size) >= MAX_EDGE:
+                raise web.HTTPBadRequest(text="Reduce the image to under 25,000 pixels on each side before uploading.")
+            suffix = FORMATS[image.format]
+            image.load()
+            if image.mode not in ("RGB", "RGBA") or image.format in ("AVIF", "BMP") or "transparency" in image.info:
+                pixels = ImageOps.exif_transpose(image)
+                profile = pixels.info.get("icc_profile")
+                if pixels.mode == "CMYK" and profile:
+                    try:
+                        pixels = ImageCms.profileToProfile(pixels, io.BytesIO(profile), ImageCms.createProfile("sRGB"), outputMode="RGB")
+                    except (ImageCms.PyCMSError, OSError, ValueError):
+                        pixels = pixels.convert("RGB")
+                        pixels.info.pop("icc_profile", None)
+                else:
+                    transparent = "A" in pixels.getbands() or "transparency" in pixels.info
+                    converted = pixels.convert("RGBA" if transparent else "RGB")
+                    if pixels.mode not in ("RGB", "RGBA", "P"):
+                        converted.info.pop("icc_profile", None)
+                    pixels = converted
+                filename += ".png"
+                pixels.save(INPUT / filename, "PNG")
+                return filename
+    except UnidentifiedImageError:
+        raise web.HTTPBadRequest(text="Choose a valid PNG, JPEG, WebP, BMP or AVIF image.")
+    except Image.DecompressionBombError:
+        raise web.HTTPBadRequest(text="Reduce the image dimensions before uploading.")
+    except (OSError, SyntaxError, ValueError):
         raise web.HTTPBadRequest(text="The uploaded image could not be read.")
-    filename = uuid.uuid4().hex + suffix
+    filename += suffix
     (INPUT / filename).write_bytes(data)
+    return filename
+
+
+async def upload(request):
+    if request.content_length is not None and request.content_length >= MAX_UPLOAD:
+        raise web.HTTPRequestEntityTooLarge(max_size=MAX_UPLOAD, actual_size=request.content_length,
+                                            text="Reduce the file to under 30 MB before uploading.")
+    data = bytearray()
+    async for chunk in request.content.iter_chunked(65536):
+        if len(data) + len(chunk) >= MAX_UPLOAD:
+            raise web.HTTPRequestEntityTooLarge(max_size=MAX_UPLOAD, actual_size=len(data) + len(chunk),
+                                                text="Reduce the file to under 30 MB before uploading.")
+        data.extend(chunk)
+    filename = await asyncio.to_thread(store_upload, data)
     return web.json_response({"image": filename})
 
 
@@ -191,6 +247,9 @@ def job_settings(payload, options):
     }
     if type(settings["exact_mode"]) is not bool:
         raise web.HTTPBadRequest(text="Invalid exact mode.")
+    settings["chroma_denoise"] = payload.get("chroma_denoise", False)
+    if type(settings["chroma_denoise"]) is not bool:
+        raise web.HTTPBadRequest(text="Invalid color denoise option.")
     order = choice("deblur_order", "off", ("off", "before", "after"))
     if order != "off":
         if not deblur.available():
@@ -239,15 +298,27 @@ def workflow(image, settings):
     if settings["attention"] != "default":
         graph["7"] = {"class_type": ATTENTION, "inputs": {"model": ["2", 0], "attention": settings["attention"]}}
         inputs["model"] = ["7", 0]
+    if settings.get("chroma_denoise"):
+        graph["9"] = {"class_type": "XyncChromaDenoise", "inputs": {"image": ["1", 0]}}
+        inputs["image"] = ["9", 0]
     if order := settings.get("deblur_order"):
         graph["8"] = {"class_type": DEBLUR_NODE, "inputs": {
-            "image": ["1" if order == "before" else "4", 0], "blur_type": settings["deblur_mode"],
+            "image": inputs["image"] if order == "before" else ["4", 0], "blur_type": settings["deblur_mode"],
         }}
         if order == "before":
             inputs["image"] = ["8", 0]
         else:
             graph["5"]["inputs"]["images"] = ["8", 0]
+    if settings.get("source_alpha"):
+        graph["10"] = {"class_type": "JoinImageWithAlpha", "inputs": {
+            "image": graph["5"]["inputs"]["images"], "alpha": ["1", 1]}}
+        graph["5"]["inputs"]["images"] = ["10", 0]
     return graph
+
+
+def has_alpha(path):
+    with Image.open(path) as image:
+        return "A" in image.getbands() or "transparency" in image.info
 
 
 def check_mask_aspect(source, mask):
@@ -283,8 +354,15 @@ async def submit(request):
     source = local_file(INPUT, image, INPUT_NAME)
     if source is None or not isinstance(notes, str) or len(notes) > 1000:
         raise web.HTTPBadRequest(text="Invalid input image or notes.")
+    width, height = image_size(source)
+    factor = payload.get("factor", "2")
+    if not width or not height or factor not in ("1", "2", "4"):
+        raise web.HTTPBadRequest(text="Invalid source image or upscale factor.")
+    if max(width, height) * int(factor) >= MAX_EDGE:
+        raise web.HTTPBadRequest(text="The result would reach 25,000 pixels. Lower the upscale factor or reduce the source dimensions.")
     try:
         settings = job_settings(payload, await engine_options(request))
+        settings["source_alpha"] = await asyncio.to_thread(has_alpha, source)
         if "mask" in settings:
             check_mask_aspect(source, INPUT / settings["mask"])
         graph = workflow(image, settings)
@@ -294,7 +372,6 @@ async def submit(request):
         })
     except (ClientError, TimeoutError):
         raise web.HTTPServiceUnavailable(text="Could not reach ComfyUI. See comfy.log.")
-    width, height = image_size(source)
     track_start(request, result["prompt_id"], kind="upscale", factor=settings["factor"],
                 creativity=settings["creativity"], masked="mask" in settings, in_w=width, in_h=height)
     return web.json_response({"id": result["prompt_id"]})
@@ -331,6 +408,10 @@ async def job(request):
         except (ClientError, TimeoutError):
             raise web.HTTPServiceUnavailable(text="ComfyUI disconnected. See comfy.log.")
         ahead = queue_position(queue, prompt_id)
+        if prompt_id in request.app[STATE].get("cancel_requests", ()) and not any(
+                item[1] == prompt_id for key in ("queue_running", "queue_pending") for item in queue.get(key, ())):
+            track_finish(request, prompt_id, "cancelled", None)
+            return web.json_response({"state": "cancelled"})
         if ahead:
             return web.json_response({"state": "queued", "ahead": ahead})
         return web.json_response({"state": "running"})
@@ -358,7 +439,9 @@ async def job(request):
     if path is None:
         raise web.HTTPNotFound()
     track_finish(request, prompt_id, "complete", entry, output=path)
-    return web.json_response({"state": "complete", "name": filename, "url": "/library/" + filename})
+    width, height = image_size(path)
+    return web.json_response({"state": "complete", "name": filename, "url": "/library/" + filename,
+                              "width": width, "height": height})
 
 
 async def cancel(request):
@@ -375,15 +458,9 @@ async def cancel(request):
                     raise web.HTTPBadGateway(text="The engine could not cancel the upscale.")
     except (ClientError, TimeoutError):
         raise web.HTTPServiceUnavailable(text="ComfyUI disconnected. See comfy.log.")
-    # A job removed from the queue never reaches history; a running one is recorded by job() instead.
-    if prompt_id in request.app[STATE].get("jobs", {}):
-        try:
-            queue = await comfy(request, "/queue")
-        except (ClientError, TimeoutError):
-            queue = {}
-        if not any(item[1] == prompt_id for item in queue.get("queue_running", [])):
-            track_finish(request, prompt_id, "cancelled", None)
-    return web.json_response({"state": "cancelled"})
+    # A dequeued job never enters ComfyUI history. Poll queue membership to confirm completion.
+    request.app[STATE].setdefault("cancel_requests", deque(maxlen=256)).append(prompt_id)
+    return web.json_response({"state": "cancelling"})
 
 
 def image_size(path):
@@ -458,7 +535,12 @@ def summarize_analytics(records, output_dir):
     for r in records:
         if r.get("status") == "complete" and r.get("kind") in ("upscale", "cutout"):
             days.setdefault(r["time"][:10], {"upscale": 0, "cutout": 0})[r["kind"]] += 1
-    files = [p for p in output_dir.glob("*.png") if p.is_file()]
+    file_sizes = []
+    for path in output_dir.glob("*.png"):
+        try:
+            file_sizes.append(path.stat().st_size)
+        except FileNotFoundError:
+            continue
     finished = [r for r in upscales if r.get("status") in ("complete", "failed")]
     cut_done = [r for r in cutouts if r.get("status") == "complete"]
     return {
@@ -477,7 +559,7 @@ def summarize_analytics(records, output_dir):
         "cutout": {"count": len(cut_done), "avg_run_s": avg(r.get("run_s") for r in cut_done)},
         "by_day": [{"day": day, **counts} for day, counts in sorted(days.items())[-14:]],
         "recent": records[-15:][::-1],
-        "storage": {"files": len(files), "bytes": sum(p.stat().st_size for p in files)},
+        "storage": {"files": len(file_sizes), "bytes": sum(file_sizes)},
     }
 
 
@@ -489,7 +571,9 @@ def read_analytics():
     records = []
     for line in lines:
         try:
-            records.append(json.loads(line))
+            record = json.loads(line)
+            if isinstance(record, dict) and isinstance(record.get("time"), str):
+                records.append(record)
         except ValueError:
             continue
     return summarize_analytics(records, OUTPUT)
@@ -556,14 +640,21 @@ def asset_info(path):
         if node["class_type"] == DEBLUR_NODE and mode in ("auto", *deblur.MODES):
             if graph["4"]["inputs"]["image"] == ["8", 0]:
                 deblur_order, deblur_mode = "before", mode
-            elif graph["5"]["inputs"]["images"] == ["8", 0]:
+            elif (graph["5"]["inputs"]["images"] == ["8", 0]
+                  or graph.get("10", {}).get("inputs", {}).get("image") == ["8", 0]):
                 deblur_order, deblur_mode = "after", mode
     except (KeyError, TypeError):
         pass
+    source_path = (local_file(INPUT, source, INPUT_NAME) or local_file(OUTPUT, input_asset, ASSET_NAME)
+                   or local_file(OUTPUT, input_asset, CUTOUT_NAME))
+    try:
+        source_size = previews.dimensions(source_path) if source_path else None
+    except (OSError, previews.pyvips.Error):
+        source_size = None
     return {
         "name": path.name, "width": width, "height": height,
         "kind": path.stem.split("_", 1)[0].lower(),
-        "thumbnail": width * height <= THUMBNAIL_PIXELS,
+        "thumbnail": True, "source_size": source_size,
         "source": source if local_file(INPUT, source, INPUT_NAME) else None,
         "source_asset": input_asset if (
             local_file(OUTPUT, input_asset, ASSET_NAME) or local_file(OUTPUT, input_asset, CUTOUT_NAME)
@@ -573,6 +664,7 @@ def asset_info(path):
         "notes": notes[:1000] if isinstance(notes, str) else "",
         "source_name": source_name[:255] if isinstance(source_name, str) else "",
         "cutout": latest_cutout(path),
+        "chroma_denoise": isinstance(graph.get("9"), dict) and graph["9"].get("class_type") == "XyncChromaDenoise",
         "deblur_order": deblur_order,
         "deblur_mode": deblur_mode,
     }
@@ -605,24 +697,14 @@ async def library(request):
     return web.json_response(await asyncio.to_thread(read_library, int(offset)))
 
 
-@lru_cache(maxsize=96)
-def asset_thumbnail(path, modified):
-    with Image.open(path) as image:
-        if image.format != "PNG" or image.width * image.height > THUMBNAIL_PIXELS:
-            raise ValueError("Cannot make a thumbnail for this asset")
-        image.thumbnail((256, 256), Image.Resampling.LANCZOS)
-        data = io.BytesIO()
-        image.convert("RGB").save(data, "WEBP", quality=80)
-        return data.getvalue()
-
-
 async def asset_file(request):
+    kind = request.match_info.get("kind", "")
     path = local_file(OUTPUT, request.match_info["name"], ASSET_NAME)
-    if path is None and "kind" not in request.match_info:
+    if path is None and not kind.startswith("source"):
         path = local_file(OUTPUT, request.match_info["name"], CUTOUT_NAME)
     if path is None:
         raise web.HTTPNotFound()
-    if request.match_info.get("kind") == "source":
+    if kind.startswith("source"):
         info = await asyncio.to_thread(asset_info, path)
         source = None
         if info:
@@ -631,19 +713,49 @@ async def asset_file(request):
                       or local_file(OUTPUT, info["source_asset"], CUTOUT_NAME))
         if source is None:
             raise web.HTTPNotFound()
-        return web.FileResponse(source)
-    if request.match_info.get("kind") == "thumbnail":
+        path = source
+    if kind in ("preview", "source-preview", "thumbnail"):
+        crop = request.query.get("region")
+        if crop is not None and (kind == "thumbnail" or not re.fullmatch(r"[0-9]{1,6}(,[0-9]{1,6}){3}", crop)):
+            raise web.HTTPBadRequest(text="Invalid detail crop.")
         try:
+            stat = path.stat()
+            etag = f'"v1-{path.name}-{stat.st_mtime_ns}-{stat.st_size}-{kind}-{crop or ""}"'
+            headers = {"Cache-Control": "private, no-cache", "ETag": etag}
+            if request.headers.get("If-None-Match") == etag:
+                return web.Response(status=304, headers=headers)
             async with request.app[STATE]["thumbnails"]:
-                thumbnail = await asyncio.to_thread(asset_thumbnail, path, path.stat().st_mtime_ns)
-        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
-            raise web.HTTPNotFound()
-        return web.Response(body=thumbnail, content_type="image/webp", headers={"Cache-Control": "private, no-cache"})
+                if crop is not None:
+                    data = await asyncio.to_thread(previews.region, path, tuple(map(int, crop.split(","))))
+                else:
+                    render = previews.thumbnail if kind == "thumbnail" else previews.overview
+                    data = await asyncio.to_thread(render, path, stat.st_mtime_ns)
+        except ValueError as error:
+            raise web.HTTPBadRequest(text=str(error))
+        except (OSError, previews.pyvips.Error):
+            raise web.HTTPNotFound(text="Could not read the image preview.")
+        return web.Response(body=data, content_type="image/webp" if kind == "thumbnail" else "image/png",
+                            headers=headers)
 
     response = web.FileResponse(path)
     if request.query.get("download") == "1":
         response.headers["Content-Disposition"] = f'attachment; filename="{path.name}"'
     return response
+
+
+async def export_asset(request):
+    name = request.match_info["name"]
+    path = local_file(OUTPUT, name, ASSET_NAME) or local_file(OUTPUT, name, CUTOUT_NAME)
+    if path is None:
+        raise web.HTTPNotFound(text="This result is no longer in History.")
+    sizes = await asyncio.to_thread(export_sizes, path)
+    if request.method == "GET":
+        return web.json_response(sizes)
+    fmt = request.match_info["format"]
+    mode = request.query.get("mode", "adaptive")
+    if mode not in ("adaptive", "quality"):
+        raise web.HTTPBadRequest(text="Unknown export quality.")
+    return request.app[EXPORTS].start(path, fmt, sizes[fmt], mode)
 
 
 def remove_asset(path):
@@ -653,11 +765,16 @@ def remove_asset(path):
     targets = [path] + [p for p in OUTPUT.glob(path.stem.rstrip("_") + "_cutout_*_.png") if CUTOUT_NAME.fullmatch(p.name)]
     for target in targets:
         target.unlink(missing_ok=True)
+        try:
+            (previews.THUMBNAILS / (target.name + ".webp")).unlink(missing_ok=True)
+        except OSError:
+            pass
     if source:
         others = (local_file(OUTPUT, p.name, ASSET_NAME) for p in OUTPUT.iterdir())
         if not any(other and (item := asset_info(other)) and item["source"] == source for other in others):
             (INPUT / source).unlink(missing_ok=True)
-    asset_thumbnail.cache_clear()
+    previews.thumbnail.cache_clear()
+    previews.overview.cache_clear()
     return [target.name for target in targets]
 
 
@@ -841,12 +958,46 @@ async def photo(request):
     return web.json_response(result)
 
 
+def background_parent(source, name):
+    # One stable parent per upload, so a retry opens the same History entry.
+    path = OUTPUT / f"Background_{source.stem}.png"
+    if not path.exists():
+        temporary = path.with_suffix(".part")
+        try:
+            with Image.open(source) as image:
+                pixels = ImageOps.exif_transpose(image)
+                metadata = PngImagePlugin.PngInfo()
+                metadata.add_text("upscale_studio", json.dumps({"source_image": source.name, "source_name": name}))
+                mode = "RGBA" if "A" in pixels.getbands() or "transparency" in pixels.info else "RGB"
+                pixels.convert(mode).save(temporary, format="PNG", pnginfo=metadata)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return path
+
+
 async def cutout(request):
-    path = local_file(OUTPUT, request.match_info["name"], ASSET_NAME)
-    if path is None:
-        raise web.HTTPNotFound()
     if not (COMFY / "ComfyUI" / "models" / "background_removal" / BG_MODEL).is_file():
         raise web.HTTPServiceUnavailable(text="Background removal model is missing. Run Install.bat.")
+    if "name" in request.match_info:
+        path = local_file(OUTPUT, request.match_info["name"], ASSET_NAME)
+        if path is None:
+            raise web.HTTPNotFound()
+    else:
+        try:
+            payload = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest(text="Invalid background removal request.")
+        if not isinstance(payload, dict) or not isinstance(payload.get("source_name", ""), str):
+            raise web.HTTPBadRequest(text="Invalid source image.")
+        source = local_file(INPUT, payload.get("image"), INPUT_NAME)
+        if not source:
+            raise web.HTTPBadRequest(text="Choose an image to remove its background.")
+        async with request.app[STATE]["photo_lock"]:
+            path = await asyncio.to_thread(background_parent, source, payload.get("source_name", "")[:255])
+    item = await asyncio.to_thread(asset_info, path)
+    if item["cutout"]:
+        return web.json_response({"item": item, "url": "/library/" + item["cutout"]})
     # BiRefNet makes a foreground mask; JoinImageWithAlpha expects ComfyUI's inverted mask convention.
     graph = {
         "1": {"class_type": "LoadImage", "inputs": {"image": f"{path.name} [output]"}},
@@ -856,13 +1007,23 @@ async def cutout(request):
         "6": {"class_type": "JoinImageWithAlpha", "inputs": {"image": ["1", 0], "alpha": ["4", 0]}},
         "5": {"class_type": "SaveImage", "inputs": {"images": ["6", 0], "filename_prefix": path.stem.rstrip("_") + "_cutout"}},
     }
+    # Intersect the subject mask with existing opacity; segmentation cannot make
+    # a previously transparent pixel visible. Both mask inputs use foreground=1.
+    # LoadImage returns a 64x64 empty mask for opaque files; only combine real alpha.
+    with PngImagePlugin.PngImageFile(path) as header:
+        transparent = "A" in header.getbands() or "transparency" in header.info
+    if transparent:
+        graph["7"] = {"class_type": "InvertMask", "inputs": {"mask": ["1", 1]}}
+        graph["8"] = {"class_type": "MaskComposite", "inputs": {
+            "destination": ["3", 0], "source": ["7", 0], "x": 0, "y": 0, "operation": "multiply"}}
+        graph["4"]["inputs"]["mask"] = ["8", 0]
     try:
         result = await comfy(request, "/prompt", {"prompt": graph})
     except (ClientError, TimeoutError):
         raise web.HTTPServiceUnavailable(text="Could not reach ComfyUI. See comfy.log.")
     width, height = image_size(path)
     track_start(request, result["prompt_id"], kind="cutout", in_w=width, in_h=height)
-    return web.json_response({"id": result["prompt_id"]})
+    return web.json_response({"id": result["prompt_id"], "item": item})
 
 
 async def shutdown(request):
@@ -904,14 +1065,20 @@ async def index(request):
     return web.FileResponse(ROOT / "web" / "index.html")
 
 
-def create_app():
-    app = web.Application(client_max_size=MAX_UPLOAD, middlewares=[local_requests])
+def create_app(tunnel=None):
+    app = web.Application(client_max_size=MAX_UPLOAD, middlewares=[trusted_requests])
+    app[EXPORTS] = Exports()
+    app.on_cleanup.append(app[EXPORTS].cleanup)
     app.on_response_prepare.append(secure_response)
     app.add_routes([web.get("/", index), web.get("/status", status), web.post("/upload", upload),
                     web.post("/mask", upload_mask), web.post("/jobs", submit), web.get("/jobs/{id}", job), web.post("/jobs/{id}/cancel", cancel),
                     web.get("/library", library), web.get("/library/{name}", asset_file),
-                    web.get("/library/{name}/{kind:source|thumbnail}", asset_file),
+                    web.get("/library/{name}/{kind:source|source-preview|thumbnail|preview}", asset_file),
+                    web.get("/library/{name}/export", export_asset, allow_head=False),
+                    web.post("/library/{name}/export/{format:avif|webp}", export_asset),
+                    web.get("/exports/{id}", app[EXPORTS].get),
                     web.post("/library/{name}/cutout", cutout),
+                    web.post("/cutout", cutout),
                     web.post("/library/{name}/photo", photo), web.post("/deblur", deblur_request),
                     web.get("/deblur/examples/{mode}", deblur_example),
                     web.delete("/library/{name}", delete_asset),
@@ -919,6 +1086,9 @@ def create_app():
                     web.get("/analytics", analytics),
                     web.get("/models", models_status), web.post("/models/download", models_download),
                     web.static("/assets", ROOT / "web")])
+    if tunnel:
+        app[TUNNEL] = tunnel
+        app.router.add_get("/quick-tunnel", tunnel.details)
     return app
 
 
@@ -930,11 +1100,13 @@ async def run():
     node_paths = ROOT / ".runtime" / "comfy_node_paths.yaml"
     node_paths.write_text(json.dumps({"xync": {"custom_nodes": str(ROOT / "comfy_nodes")}}), encoding="utf-8")
 
-    app = create_app()
+    tunnel = QuickTunnel() if os.environ.get("UPSCALE_QUICK_TUNNEL") == "1" else None
+    app = create_app(tunnel)
     async with ClientSession(timeout=ClientTimeout(total=15), trust_env=False) as http:
         state = app[STATE] = {"http": http, "thumbnails": asyncio.Semaphore(2), "photo_lock": asyncio.Lock()}
         runner = web.AppRunner(app)
         await runner.setup()
+        tunnel_task = None
         try:
             await web.TCPSite(runner, "127.0.0.1", PORT).start()
             try:
@@ -958,6 +1130,10 @@ async def run():
                     cwd=COMFY, env={**os.environ, "AIOHTTP_NOSENDFILE": "1"},
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
             print(f"Xync-image-upscale is running at {URL}. Press Ctrl+C to stop.", flush=True)
+            if tunnel:
+                await web.TCPSite(runner, "127.0.0.1", 0).start()
+                tunnel.port = next(port for _, port in runner.addresses if port != PORT)
+                tunnel_task = asyncio.create_task(tunnel.run(ROOT / ".runtime" / "cloudflared.log"))
             if os.environ.get("UPSCALE_SKIP_BROWSER") != "1":
                 await asyncio.to_thread(webbrowser.open_new, URL)
             # Runs until Ctrl+C or POST /shutdown (Stop Server.bat or the app's Stop button).
@@ -965,6 +1141,9 @@ async def run():
             await state["stop"].wait()
             print("Stopping Xync-image-upscale...", flush=True)
         finally:
+            if tunnel_task:
+                tunnel_task.cancel()
+                await asyncio.gather(tunnel_task, return_exceptions=True)
             await runner.cleanup()
             engine = state.get("engine")
             if engine and engine.poll() is None:
