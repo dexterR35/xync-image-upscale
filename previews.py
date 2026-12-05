@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
+import threading
 
 LIBS = Path(__file__).resolve().parent / ".runtime" / "preview-libs"
 sys.path.append(str(LIBS))
@@ -15,6 +16,10 @@ import pyvips
 pyvips.cache_set_max(0)
 EDGE = 3072
 THUMBNAILS = LIBS.parent / "history-thumbnails"
+# Images up to this size stay decoded in memory, so zoomed detail crops are instant.
+# PNG has no random access: without this, each crop re-decodes the file from the top.
+MEMORY_PIXELS = 200_000_000
+_decoding = threading.Lock()  # one full decode at a time, so two requests never decode the same image twice
 
 
 def dimensions(path):
@@ -55,18 +60,42 @@ def thumbnail(path, modified):
     return data
 
 
+@lru_cache(maxsize=3)
+def decoded(path, modified):
+    """The whole image, decoded once and kept in memory (about 400 MB for 100 megapixels)."""
+    return pyvips.Image.new_from_file(str(path), access="sequential").autorot().copy_memory()
+
+
+def in_memory(path, modified):
+    header = pyvips.Image.new_from_file(str(path))
+    if header.width * header.height > MEMORY_PIXELS:
+        return None
+    with _decoding:
+        return decoded(path, modified)
+
+
 @lru_cache(maxsize=4)
 def overview(path, modified):
-    image = pyvips.Image.thumbnail(str(path), EDGE, height=EDGE, size="down")
+    # Decoding into memory here also prepares the instant detail crops for this image.
+    image = in_memory(path, modified)
+    if image is None:
+        image = pyvips.Image.thumbnail(str(path), EDGE, height=EDGE, size="down")
+    else:
+        image = image.thumbnail_image(EDGE, height=EDGE, size="down")
     return image.pngsave_buffer(compression=2, strip=True)
 
 
-def region(path, box):
-    image = pyvips.Image.new_from_file(str(path), access="sequential").autorot()
+def region(path, box, width=None):
+    """The real pixels of one visible area, scaled down to at most `width` screen pixels wide."""
+    image = in_memory(path, path.stat().st_mtime_ns)
+    if image is None:
+        image = pyvips.Image.new_from_file(str(path), access="sequential").autorot()
     x, y, w, h = box
     if w < 1 or h < 1 or x + w > image.width or y + h > image.height:
         raise ValueError("Detail crop is outside this image.")
     image = image.crop(x, y, w, h)
-    if max(w, h) > 4096:
-        image = image.resize(4096 / max(w, h))
-    return image.pngsave_buffer(compression=2, strip=True)
+    scale = min(1, 4096 / max(w, h), (width or w) / w)
+    if scale < 1:
+        image = image.resize(scale)
+    # Fast, lossless compression: these crops are screen sized and replaced on every pan or zoom.
+    return image.pngsave_buffer(compression=1, strip=True)

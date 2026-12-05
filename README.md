@@ -97,7 +97,7 @@ When **Deblur with upscale** is on, the app places the **Xync DeMoE Deblur** nod
 
 No black window stays open: the app runs quietly in the background. You can also stop it with the ⏻ button in the app's top bar.
 
-For temporary remote access, install `cloudflared` and run `.\server.ps1 start -QuickTunnel` in PowerShell. Use `restart -QuickTunnel` if the app is already running. The command displays the HTTPS address and generated login. The login grants access to the app and its saved images. Stopping the server closes the tunnel.
+For temporary remote access, install `cloudflared` and run `.\server.ps1 start -QuickTunnel` in PowerShell. Use `restart -QuickTunnel` if the app is already running. The command displays the HTTPS address and generated login. The login grants access to the app and its saved images. Add `-NoLogin` (`.\server.ps1 start -QuickTunnel -NoLogin`) to open the tunnel without a login: anyone with the address can then upscale, cancel jobs, see saved images and download them. Tunnel visitors can never stop the server, download models or delete saved images. Stopping the server closes the tunnel.
 
 ---
 

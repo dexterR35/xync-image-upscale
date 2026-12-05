@@ -13,13 +13,18 @@ TUNNEL_URL = re.compile(rb"https://[a-z0-9-]+\.trycloudflare\.com\b")
 class QuickTunnel:
     username = "xync"
 
-    def __init__(self):
+    def __init__(self, login=True):
         self.port = None
         self.url = None
         self.error = None
-        self.password = secrets.token_urlsafe(24)
-        credentials = f"{self.username}:{self.password}".encode("ascii")
-        self.authorization = b"Basic " + base64.b64encode(credentials)
+        # Without a login, anyone with the address can use the app. Shutdown, model downloads
+        # and deleting results stay blocked for tunnel visitors either way (see server.trusted_requests).
+        self.login = login
+        self.password = secrets.token_urlsafe(24) if login else None
+        self.authorization = None
+        if login:
+            credentials = f"{self.username}:{self.password}".encode("ascii")
+            self.authorization = b"Basic " + base64.b64encode(credentials)
 
     def receives(self, request):
         address = request.transport.get_extra_info("sockname") if request.transport else None
@@ -30,13 +35,15 @@ class QuickTunnel:
         if (not self.url or request.host != self.url.removeprefix("https://")
                 or (origin and origin != self.url)):
             raise web.HTTPForbidden()
+        if self.authorization is None:
+            return
         authorization = request.headers.get("Authorization", "").encode("utf-8")
         if not secrets.compare_digest(authorization, self.authorization):
             raise web.HTTPUnauthorized(headers={"WWW-Authenticate": 'Basic realm="Xync Image Upscale"'})
 
     async def details(self, request):
-        data = {"url": self.url, "error": self.error}
-        if self.url:
+        data = {"url": self.url, "error": self.error, "login": self.login}
+        if self.url and self.login:
             data.update(username=self.username, password=self.password)
         return web.json_response(data, headers={"Cache-Control": "no-store"})
 

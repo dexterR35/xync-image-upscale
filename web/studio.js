@@ -130,13 +130,15 @@ function detailLayer(id) {
     const y = Math.max(0, Math.floor(-top * pixels.height / height));
     const w = Math.min(pixels.width, Math.ceil((canvasWidth - left) * pixels.width / width)) - x;
     const h = Math.min(pixels.height, Math.ceil((canvasHeight - top) * pixels.height / height)) - y;
-    const url = pixels.url + "?region=" + [x, y, w, h].join(",");
+    // Ask only for as many pixels as the screen shows: real upscale pixels at 100% and above.
+    const screenWidth = Math.ceil(w * width / pixels.width * devicePixelRatio);
+    const url = pixels.url + "?region=" + [x, y, w, h].join(",") + "&width=" + Math.max(1, Math.min(w, screenWidth));
     if (key === url || w <= 0 || h <= 0) return;
     key = url;
     pending = {url, style: {left: 100*x/pixels.width+"%", top: 100*y/pixels.height+"%",
       width: 100*w/pixels.width+"%", height: 100*h/pixels.height+"%"}};
     clearTimeout(timer);
-    timer = setTimeout(load, 160);
+    timer = setTimeout(load, 60);
   };
 }
 const originalDetail = detailLayer("original-detail");

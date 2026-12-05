@@ -8,13 +8,16 @@
 
   Add -NoBrowser to start/restart to skip opening the browser.
   Add -QuickTunnel to start/restart for temporary, password-protected remote access.
+  Add -NoLogin with -QuickTunnel to open the tunnel without a username and password.
+  Tunnel visitors can never stop the server, download models or delete saved images.
   Output goes to server.log and comfy.log in this folder.
 #>
 param(
     [ValidateSet("start", "stop", "restart", "status")]
     [string]$Action = "status",
     [switch]$NoBrowser,
-    [switch]$QuickTunnel
+    [switch]$QuickTunnel,
+    [switch]$NoLogin
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,8 +69,12 @@ function Show-QuickTunnel {
         exit 1
     }
     Say "Quick Tunnel  $($details.url)" Green
-    Say "Username      $($details.username)"
-    Say "Password      $($details.password)"
+    if ($details.login) {
+        Say "Username      $($details.username)"
+        Say "Password      $($details.password)"
+    } else {
+        Say "Login         none. Anyone with this address can use the app and see its saved images." Yellow
+    }
 }
 
 function Get-PortOwner($port) {
@@ -119,6 +126,7 @@ function Start-App {
     Stop-Leftovers   # e.g. an engine left behind by a crash would block the engine port
     $env:UPSCALE_SKIP_BROWSER = "1"
     $env:UPSCALE_QUICK_TUNNEL = if ($QuickTunnel) { "1" } else { "0" }
+    $env:UPSCALE_TUNNEL_LOGIN = if ($NoLogin) { "0" } else { "1" }
     Start-Process -FilePath $Python -ArgumentList "-s", "`"$Root\server.py`"" -WorkingDirectory $Root `
         -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Root "server.log") -RedirectStandardError (Join-Path $Root "server.err.log")
     Say "Starting..."

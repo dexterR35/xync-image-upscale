@@ -79,8 +79,10 @@ async def trusted_requests(request, handler):
             and request.headers.get("Sec-Fetch-Dest") == "document"):
         raise web.HTTPForbidden()
     if remote:
-        if handler in (shutdown, models_download, tunnel.details):
-            raise web.HTTPForbidden()
+        # Tunnel visitors can upscale, cancel their jobs and download results, but cannot
+        # stop the server, download models or delete saved images.
+        if handler in (shutdown, models_download, tunnel.details, delete_asset):
+            raise web.HTTPForbidden(text="This action is only available on the server PC.")
         tunnel.authorize(request)
         return await handler(request)
     origin = request.headers.get("Origin")
@@ -718,15 +720,19 @@ async def asset_file(request):
         crop = request.query.get("region")
         if crop is not None and (kind == "thumbnail" or not re.fullmatch(r"[0-9]{1,6}(,[0-9]{1,6}){3}", crop)):
             raise web.HTTPBadRequest(text="Invalid detail crop.")
+        width = request.query.get("width")
+        if width is not None and (crop is None or not re.fullmatch(r"[1-9][0-9]{0,4}", width)):
+            raise web.HTTPBadRequest(text="Invalid detail width.")
         try:
             stat = path.stat()
-            etag = f'"v1-{path.name}-{stat.st_mtime_ns}-{stat.st_size}-{kind}-{crop or ""}"'
+            etag = f'"v2-{path.name}-{stat.st_mtime_ns}-{stat.st_size}-{kind}-{crop or ""}-{width or ""}"'
             headers = {"Cache-Control": "private, no-cache", "ETag": etag}
             if request.headers.get("If-None-Match") == etag:
                 return web.Response(status=304, headers=headers)
             async with request.app[STATE]["thumbnails"]:
                 if crop is not None:
-                    data = await asyncio.to_thread(previews.region, path, tuple(map(int, crop.split(","))))
+                    data = await asyncio.to_thread(previews.region, path, tuple(map(int, crop.split(","))),
+                                                   int(width) if width else None)
                 else:
                     render = previews.thumbnail if kind == "thumbnail" else previews.overview
                     data = await asyncio.to_thread(render, path, stat.st_mtime_ns)
@@ -760,6 +766,7 @@ async def export_asset(request):
 
 def remove_asset(path):
     """Permanently delete an upscale, its background-removed copies, and its source if nothing else uses it."""
+    previews.decoded.cache_clear()  # release the in-memory copy before deleting its file
     info = asset_info(path)
     source = info["source"] if info else None
     targets = [path] + [p for p in OUTPUT.glob(path.stem.rstrip("_") + "_cutout_*_.png") if CUTOUT_NAME.fullmatch(p.name)]
@@ -1100,7 +1107,8 @@ async def run():
     node_paths = ROOT / ".runtime" / "comfy_node_paths.yaml"
     node_paths.write_text(json.dumps({"xync": {"custom_nodes": str(ROOT / "comfy_nodes")}}), encoding="utf-8")
 
-    tunnel = QuickTunnel() if os.environ.get("UPSCALE_QUICK_TUNNEL") == "1" else None
+    tunnel = (QuickTunnel(login=os.environ.get("UPSCALE_TUNNEL_LOGIN") != "0")
+              if os.environ.get("UPSCALE_QUICK_TUNNEL") == "1" else None)
     app = create_app(tunnel)
     async with ClientSession(timeout=ClientTimeout(total=15), trust_env=False) as http:
         state = app[STATE] = {"http": http, "thumbnails": asyncio.Semaphore(2), "photo_lock": asyncio.Lock()}
