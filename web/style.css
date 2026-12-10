@@ -126,7 +126,7 @@ input[type="range"]:disabled { opacity: .4; cursor: default }
 .segments label:hover span { border-color: var(--line-hi) }
 .segments input:checked + span { border-color: var(--purple); background: var(--purple-soft) }
 .segments input:checked + span b { color: #fff }
-.segments input:focus-visible + span, #image-file:focus-visible + label { outline: 2px solid var(--violet); outline-offset: 2px }
+.segments input:focus-visible + span, #media-file:focus-visible + label { outline: 2px solid var(--violet); outline-offset: 2px }
 
 /* ---------- Header (flat: no glow, no shadow) ---------- */
 .top { height: 56px; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 18px; border-bottom: 1px solid var(--line-soft); background: var(--bg-0) }
@@ -220,10 +220,11 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 
 /* Canvas image and mask */
 #stage { position: absolute; overflow: hidden; line-height: 0; pointer-events: none }
-#stage img { display: block; width: 100%; height: 100%; object-fit: fill }
+#stage :is(img, video) { display: block; width: 100%; height: 100%; object-fit: fill }
 .detail-layer { position: absolute; inset: 0; pointer-events: none }
 .detail-layer img { position: absolute }
 #result, #result-detail { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--split, 50%)) }
+#stage.result-only #result { clip-path: none }
 .preview:is(.editing-mask,.is-rendering) .detail-layer, #result[hidden] + #result-detail { display: none }
 #result, #original, .detail-layer img { background: repeating-conic-gradient(#2b2a33 0 25%, #1c1b22 0 50%) 0 0 / 18px 18px }
 #mask-canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .45 }
@@ -257,6 +258,10 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 #comparison label { padding: 0 6px; font-size: 11px; color: var(--ink-3) }
 #zoom-level { min-width: 46px; text-align: center; background: none; color: var(--ink-2); font-weight: 600; font-size: 12px }
 #split { width: min(130px, 22vw) }
+.preview-actions, .video-transport { display: flex; align-items: center; gap: 5px }
+.preview-actions { flex-wrap: wrap; justify-content: flex-end }
+#video-time { width: min(240px, 28vw) }
+#video-clock { background: none; padding: 0 3px; white-space: nowrap; font-size: 11px }
 .mask-tools { flex-wrap: wrap; justify-content: center; font-size: 11px; color: var(--ink-3) }
 .mask-tools label { padding-left: 6px }
 #brush-size { width: min(110px, 22vw) }

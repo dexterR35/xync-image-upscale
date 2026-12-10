@@ -1,13 +1,11 @@
 const byId = (id) => document.getElementById(id);
-const picker = byId("image-file");
+const picker = byId("media-file");
 const form = byId("settings");
 const dropzone = byId("dropzone");
 const stage = byId("stage");
 const original = byId("original");
 const result = byId("result");
 const divider = byId("divider");
-const zoomIn = byId("zoom-in");
-const zoomOut = byId("zoom-out");
 const creativity = byId("creativity");
 const baseCreativity = byId("creativity-base");
 const protectCreativity = byId("creativity-protect");
@@ -29,15 +27,6 @@ let exportSizes;
 let exporting = false;
 const run = byId("run");
 const statusText = byId("status");
-const canvasProgress = byId("canvas-progress");
-const canvasSpinner = byId("canvas-spinner");
-const renderRing = byId("render-ring");
-const renderPercent = byId("render-percent");
-const renderLine = byId("render-progress-bar");
-const ringForeground = byId("ring-fg");
-const tileGrid = byId("tile-grid");
-const renderStage = byId("render-stage");
-const renderTime = byId("render-time");
 const cancelRun = byId("cancel-run");
 const preview = dropzone.closest(".preview");
 let file;
@@ -47,7 +36,6 @@ let sourceUrl;
 let ready = false;
 let busy;
 let previewLoading = false;
-let elapsedTimer;
 let upscaleProgress;
 let lastEngineMessage;
 let editingMask = false;
@@ -80,11 +68,7 @@ const outputTooLarge = () => file && Math.max(originalPixels?.width || original.
   originalPixels?.height || original.naturalHeight) * Number(selectedFactor()) >= edgeLimit;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-let zoom = 1;
-let panX = 0;
-let panY = 0;
 let view;
-let drag;
 let originalPixels;
 let resultPixels;
 
@@ -144,59 +128,30 @@ function detailLayer(id) {
 const originalDetail = detailLayer("original-detail");
 const resultDetail = detailLayer("result-detail");
 
-function drawPreview() {
-  if (!original.naturalWidth || stage.hidden) return;
-  const canvasWidth = dropzone.clientWidth;
-  const canvasHeight = dropzone.clientHeight;
-  if (!canvasWidth || !canvasHeight) return;
-  const fit = Math.min(canvasWidth / original.naturalWidth, canvasHeight / original.naturalHeight);
-  const nativeWidth = (result.hidden ? originalPixels?.width : resultPixels?.width) ||
-    (result.hidden ? original.naturalWidth : result.naturalWidth) || original.naturalWidth;
-  const nativeZoom = nativeWidth / (original.naturalWidth * fit);
-  const minZoom = Math.min(1, nativeZoom);
-  const maxZoom = Math.max(16, nativeZoom);
-  zoom = clamp(zoom, minZoom, maxZoom);
-  const width = original.naturalWidth * fit * zoom;
-  const height = original.naturalHeight * fit * zoom;
-  const limitX = Math.max(0, (width - canvasWidth) / 2);
-  const limitY = Math.max(0, (height - canvasHeight) / 2);
-  panX = clamp(panX, -limitX, limitX);
-  panY = clamp(panY, -limitY, limitY);
-  const left = (canvasWidth - width) / 2 + panX;
-  const top = (canvasHeight - height) / 2 + panY;
-  const visibleLeft = Math.max(0, left);
-  const visibleWidth = Math.min(canvasWidth, left + width) - visibleLeft;
-  view = {canvasWidth, canvasHeight, left, top, width, height, visibleLeft, visibleWidth, nativeZoom, minZoom, maxZoom};
-  Object.assign(stage.style, {width: width + "px", height: height + "px", left: left + "px", top: top + "px"});
-  dropzone.classList.toggle("can-pan", limitX > 0.5 || limitY > 0.5);
-  zoomIn.disabled = zoom >= maxZoom;
-  zoomOut.disabled = zoom <= minZoom;
-  const percent = Math.round(width / nativeWidth * 100);
-  byId("zoom-level").value = zoom === 1 ? "Fit" : percent + "%";
-  originalDetail(originalPixels, original);
-  resultDetail(resultPixels, result);
-  if (result.hidden) return;
-  const splitX = visibleLeft + visibleWidth * Number(split.value) / 100;
-  stage.style.setProperty("--split", (splitX - left) + "px");
-  const visibleTop = Math.max(0, top);
-  const visibleHeight = Math.min(canvasHeight, top + height) - visibleTop;
-  Object.assign(divider.style, {left: splitX + "px", top: visibleTop + "px", height: visibleHeight + "px"});
-}
-
-function zoomAt(nextZoom, x = view.canvasWidth / 2, y = view.canvasHeight / 2) {
-  const next = clamp(nextZoom, view.minZoom, view.maxZoom);
-  const ratio = next / zoom;
-  panX = panX * ratio + (x - view.canvasWidth / 2) * (1 - ratio);
-  panY = panY * ratio + (y - view.canvasHeight / 2) * (1 - ratio);
-  zoom = next;
-  drawPreview();
-}
-
-function resetZoom() {
-  zoom = 1;
-  panX = panY = 0;
-  drawPreview();
-}
+const canvas = UI.previewCanvas({
+  dimensions: () => ({width: original.naturalWidth, height: original.naturalHeight,
+    nativeWidth: (result.hidden ? originalPixels?.width || original.naturalWidth
+      : resultPixels?.width || result.naturalWidth) || original.naturalWidth}),
+  onDraw: current => {
+    view = current;
+    originalDetail(originalPixels, original);
+    resultDetail(resultPixels, result);
+  },
+  canDrag: () => !busy && !previewLoading,
+  paint: {
+    active: () => editingMask, stroke: strokeMask,
+    finish: () => { maskHasPaint = hasMaskPaint(); updateControls(); },
+  },
+  altWheel: event => {
+    if (!loupeOn || !event.altKey) return false;
+    loupePower = clamp(loupePower * (event.deltaY < 0 ? 1.25 : 0.8), 1.5, 24);
+    savePrefs();
+    updateLoupe(event);
+    return true;
+  },
+});
+const {draw: drawPreview, resetZoom, resetSplit: resetComparison} = canvas;
+const loading = UI.canvasLoading();
 
 function updateControls() {
   const processing = Boolean(busy);
@@ -353,11 +308,8 @@ function showResult(url, compare = true) {
   const comparing = Boolean(url && compare);
   result.hidden = !comparing;
   selectDownload(url);
-  byId("comparison").hidden = !comparing;
-  divider.hidden = !comparing;
-  byId("compare-labels").hidden = !comparing;
   if (!comparing) result.removeAttribute("src");
-  drawPreview();
+  canvas.compare(comparing);
   formatDimensions();
 }
 
@@ -563,109 +515,43 @@ async function checkEngine() {
   setTimeout(checkEngine, ready ? 5000 : 1200);
 }
 
-function updateLoadingMessage(message) {
-  if (renderStage.textContent !== message) renderStage.textContent = message;
-}
-
-function buildTiles() {
-  const width = view?.width || original.naturalWidth;
-  const height = view?.height || original.naturalHeight;
-  const cell = Math.max(36, Math.sqrt(width * height / 900));
-  const columns = clamp(Math.round(width / cell), 4, 48);
-  const rows = clamp(Math.round(height / cell), 4, 48);
-  tileGrid.style.gridTemplateColumns = `repeat(${columns}, 1fr)`;
-  tileGrid.style.gridTemplateRows = `repeat(${rows}, 1fr)`;
-  const image = `url("${original.currentSrc || original.src}")`;
-  const tiles = [];
-  for (let row = 0; row < rows; row++) {
-    for (let column = 0; column < columns; column++) {
-      const tile = document.createElement("i");
-      tile.style.setProperty("--img", image);
-      tile.style.setProperty("--bs", `${columns * 100}% ${rows * 100}%`);
-      tile.style.setProperty("--bp", `${column / (columns - 1) * 100}% ${row / (rows - 1) * 100}%`);
-      tiles.push(tile);
-    }
-  }
-  tileGrid.replaceChildren(...tiles);
-  return tiles;
-}
-
-function updateUpscaleProgress(value) {
-  const percent = Math.round(value * 100);
-  ringForeground.style.strokeDashoffset = String(100 - value * 100);
-  if (renderRing.getAttribute("aria-valuenow") !== String(percent)) {
-    renderRing.setAttribute("aria-valuenow", String(percent));
-    renderPercent.textContent = `${percent}%`;
-  }
-  const {tiles} = upscaleProgress;
-  const fraction = clamp((value - 0.12) / 0.85, 0, 1);
-  const built = Math.floor(fraction * tiles.length);
-  tiles.forEach((tile, index) => {
-    tile.classList.toggle("built", index < built);
-    tile.classList.toggle("active", index === built && fraction > 0);
-  });
-}
+const updateLoadingMessage = loading.message;
+const updateUpscaleProgress = loading.progress;
 
 function setUpscalePhase(phase) {
   if (upscaleProgress.phase === phase) return;
   upscaleProgress.phase = phase;
   const running = phase === "running";
   upscaleProgress.started = running ? performance.now() : undefined;
-  preview.classList.toggle("scanning", running);
+  loading.scanning(running);
   updateUpscaleProgress({upload: 0.02, queue: 0.08, running: 0.12, complete: 1}[phase]);
 }
 
 function showCanvasLoading(message = "", elapsed = false) {
-  clearInterval(elapsedTimer);
-  const upscaling = busy === "upscale";
-  canvasProgress.hidden = !message;
-  canvasSpinner.hidden = upscaling;
-  renderRing.hidden = renderLine.hidden = !upscaling;
-  updateLoadingMessage(message);
-  renderTime.hidden = !elapsed;
-  cancelRun.hidden = !upscaling;
-  statusText.classList.toggle("visually-hidden", Boolean(message));
-  if (elapsed) {
-    const start = performance.now();
-    const tick = () => {
-      const now = performance.now();
-      const seconds = Math.floor((now - start) / 1000);
-      renderTime.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} elapsed`;
-      if (upscaleProgress?.started !== undefined) {
-        // The engine reports job states. Estimate progress between start and completion.
-        const runningFor = (now - upscaleProgress.started) / 1000;
-        updateUpscaleProgress(0.12 + 0.83 * (1 - Math.exp(-runningFor / upscaleProgress.timeConstant)));
-      }
-    };
-    tick();
-    elapsedTimer = setInterval(tick, upscaling ? 250 : 1000);
-  }
+  loading.show(message, {elapsed, determinate: busy === "upscale", onTick: now => {
+    if (upscaleProgress?.started !== undefined) {
+      const runningFor = (now - upscaleProgress.started) / 1000;
+      updateUpscaleProgress(0.12 + 0.83 * (1 - Math.exp(-runningFor / upscaleProgress.timeConstant)));
+    }
+  }});
 }
 
 function setBusy(operation, message) {
   busy = operation;
   const upscaling = busy === "upscale";
-  preview.classList.toggle("is-rendering", upscaling);
-  preview.classList.remove("scanning");
+  loading.animate(upscaling, view, original.currentSrc || original.src);
   if (upscaling) {
     const outputMegapixels = (originalPixels?.width || original.naturalWidth) *
       (originalPixels?.height || original.naturalHeight) * Number(selectedFactor()) ** 2 / 1e6;
-    upscaleProgress = {tiles: buildTiles(), timeConstant: 10 + outputMegapixels * 3};
+    upscaleProgress = {timeConstant: 10 + outputMegapixels * 3};
     setUpscalePhase(uploadedImage ? "queue" : "upload");
-  } else if (upscaleProgress) {
+  } else {
     upscaleProgress = undefined;
-    tileGrid.replaceChildren();
   }
   for (const element of form.elements) element.disabled = Boolean(busy);
   picker.disabled = Boolean(busy);
   showCanvasLoading(message, Boolean(busy));
   updateControls();
-}
-
-function resetComparison() {
-  split.value = "50";
-  fillRange(split);
-  drawPreview();
 }
 
 // The job in flight, so Cancel can find it. cancelled is set as soon as the user asks.
@@ -821,7 +707,6 @@ original.addEventListener("load", () => {
   formatDimensions();
 });
 result.addEventListener("load", () => { drawPreview(); formatDimensions(); });
-new ResizeObserver(drawPreview).observe(dropzone);
 form.addEventListener("input", updateControls);
 protect.addEventListener("change", () => setMaskEditing(protect.checked && Boolean(file)));
 editMask.addEventListener("click", () => setMaskEditing(!editingMask));
@@ -842,80 +727,6 @@ for (const button of presets) {
     updateControls();
   });
 }
-split.addEventListener("input", drawPreview);
-zoomIn.addEventListener("click", () => zoomAt(zoom * 1.25));
-zoomOut.addEventListener("click", () => zoomAt(zoom / 1.25));
-byId("zoom-fit").addEventListener("click", resetZoom);
-byId("zoom-native").addEventListener("click", () => zoomAt(view.nativeZoom));
-
-dropzone.addEventListener("wheel", (event) => {
-  if (!view || stage.hidden) return;
-  event.preventDefault();
-  if (loupeOn && event.altKey) {
-    loupePower = clamp(loupePower * (event.deltaY < 0 ? 1.25 : 0.8), 1.5, 24);
-    savePrefs();
-    updateLoupe(event);
-    return;
-  }
-  const rect = dropzone.getBoundingClientRect();
-  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? view.canvasHeight : 1;
-  zoomAt(zoom * Math.exp(clamp(-event.deltaY * unit * 0.002, -1, 1)),
-    event.clientX - rect.left, event.clientY - rect.top);
-}, {passive: false});
-
-dropzone.addEventListener("pointerdown", (event) => {
-  if (!view || busy || previewLoading || drag || event.button !== 0) return;
-  const painting = editingMask && !event.shiftKey;
-  if (event.target.closest(".hud, button, input, select, a, label")) return;
-  const movingDivider = !editingMask && !result.hidden && (divider.contains(event.target) ||
-    !dropzone.classList.contains("can-pan"));
-  if (!painting && !movingDivider && !dropzone.classList.contains("can-pan")) return;
-  if (painting) {
-    const rect = dropzone.getBoundingClientRect();
-    const x = event.clientX - rect.left - view.left;
-    const y = event.clientY - rect.top - view.top;
-    if (x < 0 || y < 0 || x >= view.width || y >= view.height) return;
-  }
-  event.preventDefault();
-  drag = {id: event.pointerId, x: event.clientX, y: event.clientY, movingDivider, painting};
-  if (painting) drag.point = strokeMask(event);
-  dropzone.classList.toggle("panning", !painting && !movingDivider);
-  dropzone.setPointerCapture(event.pointerId);
-  if (movingDivider) {
-    const x = event.clientX - dropzone.getBoundingClientRect().left;
-    split.value = clamp((x - view.visibleLeft) / view.visibleWidth * 100, 0, 100);
-    drawPreview();
-  }
-});
-
-dropzone.addEventListener("pointermove", (event) => {
-  if (drag?.id !== event.pointerId) return;
-  if (drag.painting) {
-    drag.point = strokeMask(event, drag.point);
-    return;
-  }
-  if (drag.movingDivider) {
-    const x = event.clientX - dropzone.getBoundingClientRect().left;
-    split.value = String(clamp((x - view.visibleLeft) / view.visibleWidth * 100, 0, 100));
-  } else {
-    panX += event.clientX - drag.x;
-    panY += event.clientY - drag.y;
-  }
-  drag.x = event.clientX;
-  drag.y = event.clientY;
-  drawPreview();
-});
-
-dropzone.addEventListener("lostpointercapture", (event) => {
-  if (drag?.id !== event.pointerId) return;
-  if (drag.painting) {
-    maskHasPaint = hasMaskPaint();
-    updateControls();
-  }
-  drag = undefined;
-  dropzone.classList.remove("panning");
-});
-
 /* ---------- Magnifier loupe ---------- */
 const loupe = byId("loupe");
 const loupeToggle = byId("loupe-toggle");
@@ -930,7 +741,7 @@ function setLoupe(value) {
 }
 
 function updateLoupe(event) {
-  if (!loupeOn || !view || stage.hidden || busy || previewLoading || editingMask || drag) {
+  if (!loupeOn || !view || stage.hidden || busy || previewLoading || editingMask || canvas.dragging) {
     loupe.hidden = true;
     return;
   }
@@ -988,20 +799,9 @@ fillRange(split);
 fillRange(byId("brush-size"));
 
 /* ---------- History: infinite scroll, lazy thumbnails, cached first page ---------- */
-const historyList = byId("history-list");
-const historyScroll = byId("history-scroll");
-const historySentinel = byId("history-sentinel");
-const historyStatus = byId("history-status");
 const HISTORY_CACHE = "history.firstPage.v2";
-let historyNext = 0;       // offset of the next page, or null when everything is loaded
-let historyLoading = false;
-let historyGeneration = 0; // bumps on reset so a slow "load more" cannot append to a fresh list
+const historyStatus = byId("history-status");
 let currentAsset;
-
-function historyTile(item, index, fresh) {
-  return UI.historyTile(item, {index, fresh, current: item.name === currentAsset,
-    onOpen: openAsset, onDelete: deleteAsset});
-}
 
 async function deleteAsset(item, tile) {
   const frame = tile.querySelector(".history-frame");
@@ -1052,65 +852,13 @@ async function deleteAsset(item, tile) {
   await loadHistory(true);
 }
 
-function renderHistory(items, {append = false, freshName} = {}) {
-  const present = append ? new Set(Array.from(historyList.querySelectorAll("[data-name]"), el => el.dataset.name)) : new Set();
-  const tiles = items.filter(item => !present.has(item.name)).map((item, i) => historyTile(item, i, item.name === freshName));
-  if (tiles.length) historyList.querySelector(".history-empty")?.remove();
-  if (append) historyList.append(...tiles);
-  else historyList.replaceChildren(...tiles);
-  if (!append && !items.length) historyList.append(UI.el("li", {class: "history-empty", text: "No saved images yet"}));
+function loadHistory(reset = true, freshName) {
+  if (freshName) currentAsset = freshName;
+  return assetHistory.load(reset, freshName);
 }
-
-async function loadHistory(reset = true, freshName) {
-  if (reset) {
-    historyGeneration++;
-    historyLoading = false;
-  } else if (historyLoading || historyNext == null) {
-    return;
-  }
-  const generation = historyGeneration;
-  historyLoading = true;
-  if (!reset) historyStatus.textContent = "Loading…";
-  try {
-    const page = await json("/library?offset=" + (reset ? 0 : historyNext));
-    if (generation !== historyGeneration) return;
-    if (freshName) currentAsset = freshName;
-    renderHistory(page.items, {append: !reset, freshName});
-    if (reset) UI.store.set(HISTORY_CACHE, page.items);
-    historyNext = page.next;
-    historyStatus.textContent = "";
-  } catch {
-    if (generation === historyGeneration) historyStatus.textContent = "Could not load history.";
-    return;
-  } finally {
-    if (generation === historyGeneration) historyLoading = false;
-  }
-  // Keep loading pages while the end of the list is still on screen (tall panels, short pages).
-  requestAnimationFrame(fillHistory);
-}
-
-function fillHistory() {
-  if (historyNext == null || historyLoading || document.querySelector(".workbench.no-history")) return;
-  if (matchMedia("(max-width: 760px)").matches) {
-    if (historyList.scrollWidth - historyList.clientWidth - historyList.scrollLeft < 400) loadHistory(false);
-    return;
-  }
-  const view = historyScroll.getBoundingClientRect();
-  if (historySentinel.getBoundingClientRect().top < view.bottom + 400) loadHistory(false);
-}
-
-new IntersectionObserver((entries) => {
-  if (entries.some((entry) => entry.isIntersecting)) fillHistory();
-}, {root: historyScroll, rootMargin: "0px 0px 400px 0px"}).observe(historySentinel);
-// Backup trigger: a cheap position check on scroll and resize.
-historyScroll.addEventListener("scroll", fillHistory, {passive: true});
-historyList.addEventListener("scroll", fillHistory, {passive: true});
-window.addEventListener("resize", fillHistory);
 
 function markCurrent() {
-  for (const button of historyList.querySelectorAll(".history-item")) {
-    button.classList.toggle("current", button.dataset.name === currentAsset);
-  }
+  assetHistory.select(currentAsset);
 }
 
 async function openAsset(item, message, preferCut) {
@@ -1188,11 +936,6 @@ async function openAsset(item, message, preferCut) {
   }
 }
 
-byId("history-refresh").addEventListener("click", () => {
-  historyScroll.scrollTop = 0;
-  loadHistory(true);
-});
-
 /* ---------- Stop server ---------- */
 byId("server-stop").addEventListener("click", async (event) => {
   const anchor = event.currentTarget.parentElement;
@@ -1221,27 +964,17 @@ function savePrefs() {
   });
 }
 
-function setHistoryOpen(open) {
-  document.querySelector(".workbench").classList.toggle("no-history", !open);
-  byId("history-toggle").setAttribute("aria-pressed", String(open));
-  if (open) requestAnimationFrame(fillHistory);
-}
-
-byId("history-toggle").addEventListener("click", () => {
-  setHistoryOpen(document.querySelector(".workbench").classList.contains("no-history"));
-  savePrefs();
-});
+const assetHistory = UI.historyPanel({fetchPage: offset => json("/library?offset=" + offset),
+  onOpen: openAsset, onDelete: deleteAsset, cacheKey: HISTORY_CACHE, empty: "No saved images yet",
+  open: prefs.history !== false, onToggle: savePrefs});
 form.addEventListener("change", savePrefs);
 for (const button of presets) button.addEventListener("click", savePrefs);
 
-if (prefs.history === false) setHistoryOpen(false);
 if (["1", "2", "4"].includes(prefs.factor)) form.querySelector(`input[name="factor"][value="${prefs.factor}"]`).checked = true;
 if (/^[0-8]$/.test(prefs.creativity ?? "")) creativity.value = prefs.creativity;
 if (prefs.loupePower >= 1.5 && prefs.loupePower <= 24) loupePower = prefs.loupePower;
 updateControls();
 
-// Show the last known history instantly, then refresh it from the server.
-renderHistory(UI.store.get(HISTORY_CACHE, []));
 loadHistory();
 checkEngine();
 

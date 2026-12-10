@@ -26,6 +26,8 @@ import rsfnet
 from modelhub import ModelHub
 import deblur
 from quick_tunnel import QuickTunnel
+from video_studio import VideoStudio
+from workspace import workspace_page
 
 COMFY = Path(sys.executable).resolve().parents[1]
 PORT = 8012
@@ -59,7 +61,7 @@ INPUT_NAME = re.compile(r"[0-9a-f]{32}\.(jpg|png|webp)")
 PAGE_SIZE = 24
 THUMBNAIL_PIXELS = 64_000_000
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; object-src 'none'; "
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; "
                                "base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
     "X-Content-Type-Options": "nosniff",
     "Cross-Origin-Resource-Policy": "same-origin",
@@ -81,7 +83,9 @@ async def trusted_requests(request, handler):
     if remote:
         # Tunnel visitors can upscale, cancel their jobs and download results, but cannot
         # stop the server, download models or delete saved images.
-        if handler in (shutdown, models_download, tunnel.details, delete_asset):
+        if (handler in (shutdown, models_download, tunnel.details, delete_asset)
+                or request.path == "/video/models/download"
+                or (request.method == "DELETE" and request.path.startswith("/video/results/"))):
             raise web.HTTPForbidden(text="This action is only available on the server PC.")
         tunnel.authorize(request)
         return await handler(request)
@@ -96,7 +100,7 @@ async def secure_response(request, response):
     tunnel = request.app.get(TUNNEL)
     if tunnel and tunnel.receives(request):
         response.headers["Cache-Control"] = "no-store"
-    elif request.path == "/" or request.path.startswith("/assets/"):
+    elif request.path in ("/", "/video") or request.path.startswith("/assets/"):
         # Always revalidate the app's own files so an update never shows a stale page or script.
         response.headers["Cache-Control"] = "no-cache"
 
@@ -450,6 +454,13 @@ async def cancel(request):
     prompt_id = request.match_info["id"]
     if not re.fullmatch(r"[0-9a-f-]{36}", prompt_id):
         raise web.HTTPNotFound()
+    await cancel_prompt(request, prompt_id)
+    # A dequeued job never enters ComfyUI history. Poll queue membership to confirm completion.
+    request.app[STATE].setdefault("cancel_requests", deque(maxlen=256)).append(prompt_id)
+    return web.json_response({"state": "cancelling"})
+
+
+async def cancel_prompt(request, prompt_id):
     session = request.app[STATE]["http"]
     try:
         # Remove it if it is still waiting, then interrupt it only if it is the job running now,
@@ -460,9 +471,6 @@ async def cancel(request):
                     raise web.HTTPBadGateway(text="The engine could not cancel the upscale.")
     except (ClientError, TimeoutError):
         raise web.HTTPServiceUnavailable(text="ComfyUI disconnected. See comfy.log.")
-    # A dequeued job never enters ComfyUI history. Poll queue membership to confirm completion.
-    request.app[STATE].setdefault("cancel_requests", deque(maxlen=256)).append(prompt_id)
-    return web.json_response({"state": "cancelling"})
 
 
 def image_size(path):
@@ -1069,7 +1077,7 @@ async def models_download(request):
 
 
 async def index(request):
-    return web.FileResponse(ROOT / "web" / "index.html")
+    return web.Response(text=workspace_page(video=request.path == "/video"), content_type="text/html")
 
 
 def create_app(tunnel=None):
@@ -1077,7 +1085,7 @@ def create_app(tunnel=None):
     app[EXPORTS] = Exports()
     app.on_cleanup.append(app[EXPORTS].cleanup)
     app.on_response_prepare.append(secure_response)
-    app.add_routes([web.get("/", index), web.get("/status", status), web.post("/upload", upload),
+    app.add_routes([web.get("/", index), web.get("/video", index), web.get("/status", status), web.post("/upload", upload),
                     web.post("/mask", upload_mask), web.post("/jobs", submit), web.get("/jobs/{id}", job), web.post("/jobs/{id}/cancel", cancel),
                     web.get("/library", library), web.get("/library/{name}", asset_file),
                     web.get("/library/{name}/{kind:source|source-preview|thumbnail|preview}", asset_file),
@@ -1093,6 +1101,7 @@ def create_app(tunnel=None):
                     web.get("/analytics", analytics),
                     web.get("/models", models_status), web.post("/models/download", models_download),
                     web.static("/assets", ROOT / "web")])
+    VideoStudio(COMFY / "ComfyUI" / "models", INPUT, OUTPUT, comfy, cancel_prompt).register(app)
     if tunnel:
         app[TUNNEL] = tunnel
         app.router.add_get("/quick-tunnel", tunnel.details)
@@ -1131,7 +1140,8 @@ async def run():
                      "--listen", "127.0.0.1", "--port", str(ENGINE_PORT), "--disable-auto-launch",
                      "--offline", "--disable-assets", "--database-url", "sqlite:///:memory:",
                      "--extra-model-paths-config", str(node_paths),
-                     "--disable-all-custom-nodes", "--whitelist-custom-nodes", "ComfyUI-Kandinsky-ImageSR2", "xync_deblur",
+                     "--disable-all-custom-nodes", "--whitelist-custom-nodes", "ComfyUI-Kandinsky-ImageSR2",
+                     "xync_deblur", "ComfyUI_Nvidia_VFX_Nodes",
                      "--input-directory", str(INPUT), "--output-directory", str(OUTPUT),
                      "--user-directory", str(ROOT / ".runtime" / "user"),
                      "--temp-directory", str(ROOT / ".runtime" / "temp")],

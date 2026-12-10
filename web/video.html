@@ -1,0 +1,23 @@
+<!-- workspace:scripts -->
+<script defer src="/assets/video.js"></script>
+<!-- workspace:fields -->
+<fieldset class="card" aria-label="Video processing mode">
+  <div class="segments" id="video-modes"></div>
+  <p class="hint" id="video-mode-detail"></p>
+</fieldset>
+<!-- workspace:media -->
+<video id="original" playsinline preload="auto" hidden aria-label="Original video"></video>
+<video id="result" playsinline preload="auto" hidden aria-label="Processed video"></video>
+<div id="tile-grid" aria-hidden="true"></div>
+<!-- workspace:exports -->
+<div class="preview-actions">
+  <button id="compare-source" type="button" class="btn" hidden>Choose original</button>
+  <a id="download" class="btn btn--outline" hidden download><i data-icon="download"></i>Download MP4</a>
+</div>
+<!-- workspace:bottom_tools -->
+<div class="pill video-transport" id="transport" role="group" aria-label="Video playback">
+  <button id="play-video" type="button" aria-label="Play video">Play</button>
+  <input id="video-time" type="range" min="0" max="0" step="0.01" value="0" aria-label="Video timeline">
+  <output id="video-clock" for="video-time">0:00 / 0:00</output>
+  <button id="mute-video" type="button" aria-label="Mute video" aria-pressed="false">Mute</button>
+</div>

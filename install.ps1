@@ -15,6 +15,7 @@
     install.ps1 -SkipInt8       Never download the INT8 model.
     install.ps1 -IncludeRSFNet Install the academic and non-commercial RSFNet retouch model.
     install.ps1 -IncludeDeMoE  Install the non-commercial DeMoE deblur model and examples.
+    install.ps1 -IncludeVideo Install RelayVSR 2× and 4× and the NVIDIA RTX HDR nodes.
     install.ps1 -Verify         Also re-check SHA-256 of models that are already present.
     install.ps1 -ComfyDir PATH  Use a different ComfyUI Portable folder (same as UPSCALE_COMFY_DIR).
 #>
@@ -24,6 +25,7 @@ param(
     [switch]$SkipInt8,
     [switch]$IncludeRSFNet,
     [switch]$IncludeDeMoE,
+    [switch]$IncludeVideo,
     [switch]$Verify
 )
 
@@ -56,6 +58,13 @@ $Models = @(
        Sha = "fcc47f8ec15c32a1241acb5254b8a473b4ce4b7c59e4a1d9c5e6b383178e4b49"
        Url = "https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI/resolve/main/kandinsky-imagesr-2.0-int8-convrot.safetensors" }
 )
+if ($IncludeVideo) {
+    $videoModels = Get-Content -LiteralPath (Join-Path $Root "video-models.json") -Raw | ConvertFrom-Json
+    $Models += @($videoModels | ForEach-Object {
+        @{ Name = Split-Path $_.path -Leaf; Folder = Split-Path $_.path -Parent
+           Size = $_.size; Sha = $_.sha256; Url = $_.url; Optional = $false }
+    })
+}
 $PhotoModels = @(
     @{ Name = "ddcolor_paper_tiny.onnx"; Size = 121324284
        Sha = "324c626acebe624c3f10fcdf1ca85f3c1ba9e896f1457b2ad5072237e34b5c87"
@@ -225,6 +234,36 @@ if ($LASTEXITCODE -ne 0) {
     Info "Installing OpenCV for photo editing..."
     & $Python -s -m pip install --no-warn-script-location opencv-python-headless
     if ($LASTEXITCODE -ne 0) { Fail "Could not install OpenCV." }
+}
+
+if ($IncludeVideo) {
+    Step "Video nodes"
+    $wanNodes = Join-Path $ComfyDir "ComfyUI\comfy_extras\nodes_wan.py"
+    if (-not (Select-String -LiteralPath $wanNodes -Pattern "class RelayVSRConditioning" -Quiet)) {
+        Fail "This ComfyUI build needs an update to include RelayVSR."
+    }
+    $vfxNode = Join-Path $ComfyDir "ComfyUI\custom_nodes\ComfyUI_Nvidia_VFX_Nodes"
+    if (-not (Test-Path -LiteralPath (Join-Path $vfxNode "__init__.py"))) {
+        $revision = "38d790ded00650681fa3645362efe28c8560cf40"
+        $videoSetup = Join-Path $Downloads ("vfx-" + [guid]::NewGuid().ToString("N"))
+        $videoArchive = Join-Path $videoSetup "nodes.zip"
+        Get-File "https://codeload.github.com/Comfy-Org/ComfyUI_Nvidia_VFX_Nodes/zip/$revision" $videoArchive
+        Expand-Archive -LiteralPath $videoArchive -DestinationPath $videoSetup
+        Move-Item -LiteralPath (Join-Path $videoSetup "ComfyUI_Nvidia_VFX_Nodes-$revision") -Destination $vfxNode
+        Remove-Item -LiteralPath $videoArchive
+        Remove-Item -LiteralPath $videoSetup
+    }
+    & $Python -s -c "import nvvfx; assert hasattr(nvvfx, 'TrueHDR')"
+    if ($LASTEXITCODE -ne 0) {
+        # Portable Python cannot load the PyPI stub through pip's isolated build environment.
+        $vfxWheel = "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.0.0-cp312-abi3-win_amd64.whl#sha256=cebaa12411f7e22b39293205c5c4d07b8073d14ca1e0e7727ee4375207a36445"
+        & $Python -s -m pip install --no-warn-script-location $vfxWheel
+        if ($LASTEXITCODE -ne 0) { Fail "Could not install NVIDIA Video Effects." }
+    }
+    if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
+        Warn "Video export needs FFmpeg on PATH."
+    }
+    Ok "RelayVSR and NVIDIA RTX HDR nodes are available."
 }
 
 # ---------- 4. Models ----------

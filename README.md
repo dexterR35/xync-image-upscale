@@ -85,6 +85,17 @@ Good to know:
 
 When **Deblur with upscale** is on, the app places the **Xync DeMoE Deblur** node before or after Kandinsky in the render graph.
 
+### Video upscale and HDR
+
+Open **Video upscale**, choose an SDR video, and select **RelayVSR 2×**, **RelayVSR 4×**, or **RTX Video Enhance: HDR**. The RTX preset applies 2× Ultra super resolution and 2× frame generation before 10-bit HLG conversion. The app processes the full clip in segments and exports one MP4 with the source audio.
+
+Use the preview divider to compare both videos during playback. History opens the saved result and its original when both are available. For an older result without an original attached, use **Choose original** to compare it.
+
+Run `Install.bat -IncludeVideo` to install the NVIDIA extension and both RelayVSR model pairs (about 10.6 GB). The video workspace can also download the models. Video export requires FFmpeg on PATH.
+
+- [RelayVSR API workflow](workflows/xync-video-relayvsr-api.json)
+- [RTX HDR API workflow](workflows/xync-video-hdr-api.json)
+
 ---
 
 ## ⏯️ Starting and stopping

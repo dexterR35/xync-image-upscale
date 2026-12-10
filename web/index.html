@@ -1,52 +1,18 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Xync-image-upscale</title>
-  <link rel="stylesheet" href="/assets/style.css?v=17">
-  <script defer src="/assets/components.js?v=16"></script>
-  <script defer src="/assets/models-button.js?v=2"></script>
+<!-- workspace:scripts -->
   <script defer src="/assets/studio.js?v=18"></script>
   <script defer src="/assets/analytics.js?v=9"></script>
-</head>
-<body>
-  <header class="top">
-    <div class="brand">
-      <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></span>
-      <h1>Xync<em>-image-upscale</em></h1>
-    </div>
+<!-- workspace:tabs -->
     <nav class="tool-tabs" role="tablist" aria-label="Image tools">
       <button type="button" role="tab" data-tool="upscale" id="tool-upscale" aria-selected="true" aria-controls="tool-workspace">Upscale</button>
       <button type="button" role="tab" data-tool="deblur" id="tool-deblur" aria-selected="false" tabindex="-1" aria-controls="tool-workspace">Deblur</button>
       <button type="button" role="tab" data-tool="background" id="tool-background" aria-selected="false" tabindex="-1" aria-controls="tool-workspace">Remove background</button>
     </nav>
-    <div class="top-actions">
-      <div class="engine" role="status"><span id="engine-light"></span><span id="engine">Starting engine…</span></div>
-      <span id="models-slot" data-xync-models></span>
+<!-- workspace:actions -->
       <button type="button" id="analytics-open" class="btn btn--ghost"><i data-icon="chart"></i>Analytics</button>
       <span class="server-control">
         <button type="button" id="server-stop" class="btn btn--ghost btn--icon" title="Stop server" aria-label="Stop server"><i data-icon="power"></i></button>
       </span>
-      <button type="button" id="history-toggle" class="btn btn--ghost" aria-pressed="true" aria-controls="history">
-        <i data-icon="grid"></i>
-        History
-      </button>
-    </div>
-  </header>
-  <main class="workbench" id="tool-workspace" role="tabpanel" aria-labelledby="tool-upscale">
-    <form class="settings" id="settings" aria-labelledby="settings-title">
-      <h2 id="settings-title" class="visually-hidden">Settings</h2>
-      <div class="fields">
-        <section class="card">
-          <div class="card-title"><span class="step">1</span>Source</div>
-          <input class="visually-hidden" type="file" id="image-file" accept=".png,.jpg,.jpeg,.webp,.bmp,.avif">
-          <label class="source-button" for="image-file">
-            <span class="source-thumb" id="source-thumb" aria-hidden="true"><i data-icon="plus"></i></span>
-            <span><strong id="file-name">Choose image</strong><small id="source-detail">PNG, JPEG, WebP, BMP or AVIF</small></span>
-          </label>
-        </section>
-
+<!-- workspace:fields -->
         <fieldset class="card" data-tool-panel="upscale">
           <legend class="card-title"><span class="step">2</span>Scale</legend>
           <div class="segments">
@@ -138,38 +104,16 @@
           <div class="card-title">Background</div>
           <p class="hint">Choose a source image or a History result. Keep and Removed are saved together in History.</p>
         </section>
-      </div>
-      <div class="submit">
-        <div class="submit-meta"><span id="target-size">—</span><span id="run-estimate"></span></div>
-        <button class="primary" type="submit" id="run" disabled>Upscale image</button>
-      </div>
-    </form>
-
-    <section class="preview" aria-labelledby="preview-title">
-      <h2 id="preview-title" class="visually-hidden">Preview</h2>
-      <div id="dropzone">
-        <label id="placeholder" for="image-file">
-          <span class="drop-icon" aria-hidden="true"><i data-icon="upload"></i></span>
-          <strong>Drop an image to begin</strong>
-          <small>or click to browse · PNG, JPEG, WebP, BMP, AVIF · under 30 MB</small>
-        </label>
-        <div id="stage" hidden>
+<!-- workspace:media -->
           <img id="original" alt="Original image" draggable="false">
           <div class="detail-layer" id="original-detail" aria-hidden="true"></div>
           <img id="result" alt="Upscaled image" draggable="false" hidden>
           <div class="detail-layer" id="result-detail" aria-hidden="true"></div>
           <canvas id="mask-canvas" aria-hidden="true" hidden></canvas>
           <div id="tile-grid" aria-hidden="true"></div>
-        </div>
-        <div id="divider" aria-hidden="true" hidden><span><i data-icon="arrows"></i></span></div>
-        <div id="compare-labels" aria-hidden="true" hidden><span>Original</span><span>Upscaled</span></div>
+<!-- workspace:canvas_extras -->
         <div id="loupe" aria-hidden="true" hidden><span id="loupe-label"></span></div>
-
-        <div class="hud hud-top" id="hud-top" hidden>
-          <div class="chips">
-            <span class="chip" id="dimensions">No image selected</span>
-            <p id="status" class="chip status" role="status"></p>
-          </div>
+<!-- workspace:exports -->
           <details id="export-menu" hidden>
             <summary class="btn btn--outline"><i data-icon="download"></i>Download</summary>
             <div class="export-panel">
@@ -186,30 +130,7 @@
               <span id="export-status" role="status"></span>
             </div>
           </details>
-        </div>
-
-        <div id="canvas-progress" class="loading-overlay" hidden>
-          <div class="loading-card">
-            <span id="canvas-spinner" class="loading-spinner" aria-hidden="true"></span>
-            <div id="render-ring" class="ring" role="progressbar" aria-label="Estimated upscale progress"
-              aria-valuenow="0" title="Estimated upscale progress" hidden>
-              <svg viewBox="0 0 100 100" aria-hidden="true">
-                <defs><linearGradient id="ring-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7c4dff"/><stop offset="1" stop-color="#b79bff"/></linearGradient></defs>
-                <circle cx="50" cy="50" r="44" class="ring-bg"/>
-                <circle cx="50" cy="50" r="44" pathLength="100" id="ring-fg"/>
-              </svg>
-              <strong id="render-percent" aria-hidden="true">0%</strong>
-            </div>
-            <span id="render-stage" role="status"></span>
-            <span id="render-time" class="render-time" hidden></span>
-            <div id="render-progress-bar" class="render-progress-bar" aria-hidden="true" hidden></div>
-            <button type="button" id="cancel-run" class="btn cancel-run" hidden>
-              <i data-icon="x"></i>Cancel
-            </button>
-          </div>
-        </div>
-
-        <div class="hud hud-bottom" id="zoom-tools" hidden>
+<!-- workspace:bottom_tools -->
           <div id="mask-tools" class="pill mask-tools" role="group" aria-label="Mask editing" hidden>
             <button type="button" id="mask-brush" aria-pressed="true">Brush</button>
             <button type="button" id="mask-eraser" aria-pressed="false">Erase</button>
@@ -233,38 +154,12 @@
             <button type="button" id="photo-restore">Restore old photo</button>
             <button type="button" id="photo-retouch">Retouch</button>
           </div>
-          <div class="pill">
-            <div class="preview-tools" role="group" aria-label="Preview zoom">
-              <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
-              <output id="zoom-level" aria-label="Preview magnification">Fit</output>
-              <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
-              <span class="sep" aria-hidden="true"></span>
-              <button type="button" id="zoom-fit" aria-label="Fit image to canvas">Fit</button>
-              <button type="button" id="zoom-native" aria-label="Show image at actual pixels">1:1</button>
+<!-- workspace:extra_zoom -->
               <span class="sep" aria-hidden="true"></span>
               <button type="button" id="loupe-toggle" aria-pressed="false" aria-label="Magnifier loupe (L)" title="Magnifier loupe (L) · Alt+scroll to change power">
                 <i data-icon="search"></i>
               </button>
-            </div>
-            <div id="comparison" hidden>
-              <span class="sep" aria-hidden="true"></span>
-              <label for="split">Compare</label>
-              <input id="split" aria-label="Before and after split position" type="range" min="0" max="100" value="50">
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <aside id="history" class="history" aria-label="Upscale history">
-      <div class="history-head"><h2>History</h2><button type="button" id="history-refresh" class="btn btn--ghost btn--icon" aria-label="Refresh history" title="Refresh"><i data-icon="refresh"></i></button></div>
-      <div id="history-scroll" class="history-scroll">
-        <ul id="history-list"></ul>
-        <div id="history-sentinel" class="history-sentinel" aria-hidden="true"></div>
-        <p id="history-status" class="history-status" role="status"></p>
-      </div>
-    </aside>
-  </main>
+<!-- workspace:dialogs -->
   <dialog id="photo-editor" class="photo-editor" aria-labelledby="photo-title">
     <div class="modal-head">
       <h2 id="photo-title">Retouch photo</h2>
@@ -336,5 +231,3 @@
       <button type="button" class="btn btn--accent" id="server-reload">Reload</button>
     </div>
   </div>
-</body>
-</html>

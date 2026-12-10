@@ -104,16 +104,17 @@
       onClick: () => onOpen?.(item),
     },
       // Native lazy loading: thumbnails are only fetched as the tile scrolls near view.
-      el("img", {src: `/library/${encodeURIComponent(item.name)}/thumbnail`, alt: "", loading: "lazy", decoding: "async",
+      el("img", {src: typeof item.thumbnail === "string" ? item.thumbnail : `/library/${encodeURIComponent(item.name)}/thumbnail`,
+        alt: "", loading: "lazy", decoding: "async",
         onLoad: (e) => e.target.classList.add("loaded"),
         onError: (e) => e.target.replaceWith(el("span", {class: "big", text: "Preview unavailable"}))}),
-      edit || item.factor ? el("span", {class: "badge", text: edit || item.factor + "×"}) : null,
+      item.badge || edit || item.factor ? el("span", {class: "badge", text: item.badge || edit || item.factor + "×"}) : null,
       item.cutout ? el("span", {class: "badge badge-cut", title: "Has a background-removed copy"}, icon("scissors")) : null);
     const remove = button({icon: "trash", variant: "icon danger", title: "Delete permanently",
       class: "btn btn--icon btn--danger history-delete", onClick: (e) => { e.stopPropagation(); onDelete?.(item, li); }});
     const li = el("li", {style: {"--d": (index * 0.04).toFixed(2) + "s"}},
       el("div", {class: "history-frame"}, open, remove),
-      el("span", {class: "history-cap", text: `${item.width} × ${item.height}`}));
+      el("span", {class: "history-cap", text: item.caption || `${item.width} × ${item.height}`}));
     return li;
   }
 
