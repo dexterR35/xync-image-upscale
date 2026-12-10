@@ -43,7 +43,15 @@ RELAY_FILES = {
 HDR_TRANSFERS = {16, 18}  # SMPTE ST 2084 and ARIB STD-B67
 
 
-def graph_for(source, mode, start, duration, prefix, frames=None):
+def hdr_preset(devices):
+    gpu = next((device["name"] for device in devices if device.get("type") == "cuda"), "")
+    preset = VIDEO_MODES["hdr"]
+    if re.search(r"\bGeForce RTX [23]\d{3}\b", gpu, re.IGNORECASE):
+        return {**preset, "fps_factor": 1, "detail": "2× resolution, source frame rate, 10-bit HLG"}
+    return preset
+
+
+def graph_for(source, mode, start, duration, prefix, frames=None, fps_factor=None):
     template = "hdr" if mode == "hdr" else "relayvsr"
     graph = json.loads((ROOT / f"workflows/xync-video-{template}-api.json").read_text(encoding="utf-8"))
     graph["1"]["inputs"]["file"] = source
@@ -54,6 +62,11 @@ def graph_for(source, mode, start, duration, prefix, frames=None):
         graph["7"]["inputs"]["vae_name"] = vae
         if mode == "relay4":
             graph["6"]["inputs"]["seed"] = RELAY_4X_SEED
+    elif fps_factor == 1:
+        for node in ("5", "6", "7"):
+            del graph[node]
+        graph["8"]["inputs"]["images"] = ["4", 0]
+        graph["9"]["inputs"]["fps"] = ["3", 2]
     elif duration and frames is not None:
         # Use the next segment's first frame to interpolate across the join, then drop that shared frame.
         graph["11"] = {"class_type": "ImageFromBatch", "inputs": {
@@ -133,9 +146,9 @@ def video_thumbnail(path, modified):
         return buffer.getvalue()
 
 
-def plan_parts(source, mode, record):
+def plan_parts(source, mode, record, rate):
     preset = VIDEO_MODES[mode]
-    factor, rate = preset["scale"], preset["fps_factor"]
+    factor = preset["scale"]
     with av.open(str(source)) as clip:
         stream = clip.streams.video[0]
         stream.thread_type = "AUTO"
@@ -249,8 +262,9 @@ class VideoStudio:
         missing = {Path(entry["path"]).name for entry in self.models.missing()}
         ffmpeg = shutil.which("ffmpeg")
         try:
-            relay, hdr = await asyncio.gather(self.engine(request, "/object_info/RelayVSRConditioning"),
-                                              self.engine(request, "/object_info/RTXTrueHDR"))
+            relay, hdr, stats = await asyncio.gather(self.engine(request, "/object_info/RelayVSRConditioning"),
+                                                     self.engine(request, "/object_info/RTXTrueHDR"),
+                                                     self.engine(request, "/system_stats"))
         except (ClientError, TimeoutError, web.HTTPBadRequest):
             return web.json_response({"message": "Starting video engine…", "modes": {}, "presets": VIDEO_MODES})
         reasons = {}
@@ -270,7 +284,8 @@ class VideoStudio:
         modes = {mode: mode not in reasons for mode in VIDEO_MODES}
         message = ("All video modes available" if all(modes.values()) else
                    "Some video modes available" if any(modes.values()) else "No video modes available")
-        return web.json_response({"message": message, "modes": modes, "reasons": reasons, "presets": VIDEO_MODES})
+        presets = {**VIDEO_MODES, "hdr": hdr_preset(stats.get("devices", []))}
+        return web.json_response({"message": message, "modes": modes, "reasons": reasons, "presets": presets})
 
     async def model_status(self, request):
         return web.json_response(self.models.status())
@@ -306,6 +321,10 @@ class VideoStudio:
             node = "RTXTrueHDR" if mode == "hdr" else "RelayVSRConditioning"
             if not await self.engine(request, f"/object_info/{node}"):
                 raise web.HTTPServiceUnavailable(text="The ComfyUI video node is missing. See comfy.log.")
+            fps_factor = VIDEO_MODES[mode]["fps_factor"]
+            if mode == "hdr":
+                stats = await self.engine(request, "/system_stats")
+                fps_factor = hdr_preset(stats["devices"])["fps_factor"]
         except (ClientError, TimeoutError) as error:
             raise web.HTTPServiceUnavailable(text="ComfyUI is still starting. See comfy.log.") from error
         info = await asyncio.to_thread(clip_info, path)
@@ -314,7 +333,7 @@ class VideoStudio:
         job_id = uuid4().hex
         record = {"state": "queued", "cancel_requested": False, "done": 0, "total": 0}
         self.jobs[job_id] = record
-        task = asyncio.create_task(self.run(request, job_id, path, name, mode, ffmpeg))
+        task = asyncio.create_task(self.run(request, job_id, path, name, mode, ffmpeg, fps_factor))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
         return web.json_response({"id": job_id}, status=202)
@@ -428,14 +447,14 @@ class VideoStudio:
                 raise RuntimeError("The segment disappeared from ComfyUI's queue.")
             await asyncio.sleep(1)
 
-    async def run(self, request, job_id, source, source_name, mode, ffmpeg):
+    async def run(self, request, job_id, source, source_name, mode, ffmpeg, fps_factor):
         record = self.jobs[job_id]
         try:
             async with self.lock:
                 if record["cancel_requested"]:
                     return
                 record["state"] = "preparing"
-                parts = await asyncio.to_thread(plan_parts, source, mode, record)
+                parts = await asyncio.to_thread(plan_parts, source, mode, record, fps_factor)
                 if record["cancel_requested"]:
                     return
                 record.update(state="processing", total=len(parts))
@@ -448,7 +467,7 @@ class VideoStudio:
                         if record["cancel_requested"]:
                             return
                         prefix = (folder.relative_to(self.outputs.resolve()) / f"part_{index:05}").as_posix()
-                        graph = graph_for(source.name, mode, start, duration, prefix, frames)
+                        graph = graph_for(source.name, mode, start, duration, prefix, frames, fps_factor)
                         response = await self.engine(request, "/prompt", {"prompt": graph})
                         saved = await self.wait_for_part(request, response["prompt_id"], record)
                         if saved is None or record["cancel_requested"]:

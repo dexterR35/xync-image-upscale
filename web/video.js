@@ -279,8 +279,8 @@ async function chooseFile(file, compare = false) {
 async function refreshEngine() {
   try {
     const data = await api("/video/status");
-    if (!presets) {
-      presets = data.presets;
+    presets = data.presets;
+    if (!modeList.childElementCount) {
       modeList.append(...Object.entries(presets).map(([id, preset], index) => UI.el("label", {},
         UI.el("input", {type: "radio", name: "video-mode", value: id, checked: index === 0, "aria-label": preset.label}),
         UI.el("span", {}, UI.el("b", {text: preset.badge})))));

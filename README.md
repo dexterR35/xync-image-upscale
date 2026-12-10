@@ -94,9 +94,9 @@ Open **Video upscale** from the image workspace. All three presets accept SDR fo
 |---|---|---|---|
 | RelayVSR 2× | 2× each dimension | Source frame rate | Upscales with the 2× RelayVSR model |
 | RelayVSR 4× | 4× each dimension | Source frame rate | Upscales with the 4× RelayVSR model |
-| RTX Video Enhance: HDR | 2× each dimension | 2× source frame rate | Applies NVIDIA Ultra super resolution, generates intermediate frames, and converts SDR to 10-bit BT.2020 HLG HDR |
+| RTX Video Enhance: HDR | 2× each dimension | Source frame rate on GeForce RTX 20/30 series, 2× on GeForce RTX 40 series and newer | Applies NVIDIA Ultra super resolution and converts SDR to 10-bit BT.2020 HLG HDR |
 
-For example, a 1920 × 1080 clip at 30 fps becomes 3840 × 2160 at 30 fps with RelayVSR 2×, or 3840 × 2160 at 60 fps with RTX HDR. [RelayVSR workflow](workflows/xync-video-relayvsr-api.json) · [RTX HDR workflow](workflows/xync-video-hdr-api.json)
+For example, a 1920 × 1080 clip at 30 fps becomes 3840 × 2160 at 30 fps with RTX HDR on a GeForce RTX 3080 Ti. On a GeForce RTX 4090, frame generation brings the HDR output to 60 fps. [RelayVSR workflow](workflows/xync-video-relayvsr-api.json) · [RTX HDR workflow with frame generation](workflows/xync-video-hdr-api.json)
 
 ### Install video support
 
@@ -137,76 +137,9 @@ For temporary remote access, install `cloudflared` and run `.\server.ps1 start -
 
 ---
 
-## 🎨 How to use it
-
 ![Comparing a portrait before and after](docs/screenshots/compare-portraits.jpg)
 
-### 1. Add an image
-Drop a PNG, JPEG, WebP, BMP or AVIF onto the canvas, or click it to choose a file. Uploads must be under 30 MB (30,000,000 bytes). Both the source and the selected upscale must stay below 25,000 pixels on each side. Transparency is preserved, and CMYK inputs are converted to RGB for processing.
-
-### 2. Choose the size
-
-| Scale | What it does | Use it for |
-|---|---|---|
-| **1×** | Same size, but cleaner and sharper | Fixing blurry or compressed images |
-| **2×** | Twice as wide and tall | Most everyday work |
-| **4×** | Four times as wide and tall | Print, posters, or cropping in close |
-
-### 3. Choose the creativity
-
-Creativity is how much new detail the AI is allowed to invent.
-
-| Preset | Value | Best for |
-|---|---|---|
-| **Faithful** | 2 | Faces, text, logos: stays close to the original |
-| **Balanced** | 4 | Most images (the default) |
-| **Texture** | 6 | Landscapes, fabrics, illustrations: richer detail |
-
-> [!TIP]
-> If faces or text come out slightly "different", lower the creativity, or switch on **Protect details** and paint over those areas. They then get a gentler setting than the rest of the image.
-
-### 4. Upscale
-Click **Upscale image**. The loading panel shows the current status, elapsed time, and an estimated percentage as the preview grid fills in. If another job is running, you'll see your place in the queue. Click **Cancel** or press **Esc** to stop the upscale.
-
-For blurry originals, enable **Deblur with upscale** and choose a blur type. **Before upscale** is the default and processes fewer pixels. Choose **After upscale** to apply DeMoE to the finished image. Either order runs as a single workflow and saves one final PNG in History. See [Deblur a photo](#8-deblur-a-photo-optional) for the available modes.
-
-### 5. Compare and download
-At **Fit**, drag across the image to compare **Original** and **Upscaled**. Scroll or choose **1:1** to inspect detail. When zoomed, drag the image to pan or drag the divider to compare the same spot. History keeps a small thumbnail for each result. Large images open as a screen-sized overview, then load sharper crops where you zoom. Open **Download** for the saved result or a compressed copy.
-
-- **Original PNG** downloads the saved result, including its original pixels and embedded metadata.
-- **AVIF** encodes the full resolution on your NVIDIA GPU. Very large AVIFs (around 268 megapixels or more) can exceed a viewer's decoding limit.
-- **WebP** uses libwebp through Pillow. For results over 16,383 pixels on either side, the menu shows the proportionally reduced dimensions before export.
-
-**Fit size target** searches quality settings and measures the finished files. Both formats use a budget of 990,000 bytes per 3840 × 2160 pixels, with a 1 KB minimum. At 7680 × 4320 the budget is 3.96 MB. Choose **High quality · flexible size** for quality 95 with no size cap. Both compressed formats are lossy. Encoding starts when you choose a format and the resulting download is available for five minutes or until three newer exports finish.
-
-For source photos with colored speckles, switch on **Reduce color noise** before upscaling. This optional GPU filter gently smooths color while preserving luminance detail. The default is off.
-
 ![Black-and-white group photo before and after 4× upscaling](docs/screenshots/compare-group-photo.png)
-
-### 6. Remove the background (optional)
-Choose **Remove background** in the header to process an upload at its original size, or open a History result and remove its background. Both versions belong to one History entry. Switch **Keep / Removed** on the canvas or in **Download**, then save the selected version as PNG, AVIF or WebP. The checkerboard shows transparency. Upscaling a transparent source preserves its existing alpha channel.
-
-### 7. Restore or retouch a photo (optional)
-
-- **Restore old photo** is highlighted for likely black-and-white photos. Choose **Black and white** for contrast and scan-noise cleanup, or **Add color** to estimate colors with DDColor. [DDColor examples](https://github.com/piddnad/DDColor)
-- **Retouch** opens an editor with exposure, contrast, saturation, warmth, shadows, and highlights. **Auto retouch · RSFNet** applies the suggested adjustments. You can change their strength, see where the model applies the filters, and fine-tune the result. Install the academic and non-commercial RSFNet checkpoint with `Install.bat -IncludeRSFNet`. [RSFNet terms and setup](https://github.com/Vicky0522/RSFNet) · [Paper examples](https://arxiv.org/html/2303.08682#A3)
-
-Restoration starts from the selected upscale. Adjust **Scan cleanup**, **Color intensity**, and **Face color**, or use the tone controls to fine-tune the result. DDColor starts with **Face color** at 65%. On an already colorized photo, open **Retouch** for the same face control. Drag the divider to compare, scroll or use **−** and **+** to zoom, and drag the image to pan. **Save to History** adds a full-size PNG as a new entry. The editor supports up to 64 megapixels.
-
-### 8. Deblur a photo (optional)
-
-Select **Deblur** in the header to process a photo at its current size. Open a photo, use the current result, or select **Load example** for the chosen mode. Click **Deblur image** or **Deblur result** to open the comparison and save a PNG in History.
-
-| Blur type | When to use it |
-|---|---|
-| **Auto** | Let DeMoE pick the mode |
-| **Defocus** | Missed focus or soft lens blur |
-| **Low-Light** | Blur in dim or night photos |
-| **Global-Motion** | Camera shake across the frame |
-| **Synth-Global-Motion** | Try the model trained on simulated camera shake |
-| **Local-Motion** | A moving subject or a blurred region |
-
-Deblur runs locally on an NVIDIA GPU when available and supports images up to 64 megapixels. Install CIDAUT's DeMoE model and official examples with `Install.bat -IncludeDeMoE`. [DeMoE model and non-commercial license](https://huggingface.co/Cidaut/DeMoE)
 
 ---
 

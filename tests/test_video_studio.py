@@ -83,6 +83,19 @@ class VideoStudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(any(missing["modes"].values()))
             self.assertTrue(all("FFmpeg" in reason for reason in missing["reasons"].values()))
 
+    def test_hdr_graph_matches_gpu_frame_rate(self):
+        for gpu, rate in [("RTX 3080 Ti", 1), ("RTX 4090", 2)]:
+            preset = video.hdr_preset([{"name": "cuda:0 NVIDIA GeForce " + gpu, "type": "cuda"}])
+            self.assertEqual(preset["fps_factor"], rate)
+            graph = video.graph_for("source.mp4", "hdr", 0, 1, "segment", frames=24, fps_factor=rate)
+            if rate == 1:
+                self.assertFalse({"5", "6", "7", "11"} & graph.keys())
+                self.assertEqual(graph["8"]["inputs"]["images"], ["4", 0])
+                self.assertEqual(graph["9"]["inputs"]["fps"], ["3", 2])
+            else:
+                self.assertEqual(graph["11"]["inputs"]["image"], ["6", 0])
+                self.assertEqual(graph["9"]["inputs"]["fps"], ["7", 0])
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg needed for the export test")
     async def test_cancel_during_final_mux_reaps_ffmpeg(self):
         ffmpeg = shutil.which("ffmpeg")
@@ -112,7 +125,7 @@ class VideoStudioTests(unittest.IsolatedAsyncioTestCase):
             return process
 
         with patch.object(asyncio, "create_subprocess_exec", slow_mux):
-            task = asyncio.create_task(self.studio.run(None, job, clip, clip.name, "relay2", ffmpeg))
+            task = asyncio.create_task(self.studio.run(None, job, clip, clip.name, "relay2", ffmpeg, 1))
             try:
                 await asyncio.wait_for(started.wait(), 5)
                 process = self.studio.export_processes[job]
