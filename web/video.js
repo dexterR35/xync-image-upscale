@@ -7,7 +7,7 @@ const sourceDetail = byId("source-detail"), sourceFormats = sourceDetail.textCon
 const modeList = byId("video-modes"), modeDetail = byId("video-mode-detail"), status = byId("status");
 const chooseOriginal = byId("compare-source");
 const loading = UI.canvasLoading();
-let presets, ready = {}, source, asset, sourceName, sourceBlob, poster, compareUpload = false;
+let presets, ready = {}, modeReasons = {}, source, asset, sourceName, sourceBlob, poster, compareUpload = false;
 let generation = 0, uploading = false, muted = false, playing = false, frame;
 let jobId = sessionStorage.getItem("xyncVideoJob"), busy = Boolean(jobId);
 
@@ -44,7 +44,7 @@ function updateControls() {
   const id = modeId(), preset = presets?.[id];
   picker.disabled = busy || uploading;
   for (const input of modeList.querySelectorAll("input")) input.disabled = busy;
-  modeDetail.textContent = preset ? preset.detail + "." : "";
+  modeDetail.textContent = [preset && preset.detail + ".", modeReasons[id]].filter(Boolean).join(" ");
   run.disabled = busy || uploading || !source || source.hdr || !ready[id];
   chooseOriginal.disabled = busy || uploading;
   byId("target-size").textContent = source && preset
@@ -286,9 +286,11 @@ async function refreshEngine() {
         UI.el("span", {}, UI.el("b", {text: preset.badge})))));
     }
     ready = data.modes;
+    modeReasons = data.reasons || {};
     byId("engine").textContent = data.message;
   } catch {
     ready = {};
+    modeReasons = {};
     byId("engine").textContent = "Local engine disconnected";
   }
   byId("engine-light").classList.toggle("ready", Object.values(ready).some(Boolean));

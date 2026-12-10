@@ -2,7 +2,7 @@
 
 # ✖️ Xync-image-upscale
 
-**Upscale, deblur, restore, and colorize photos on your own PC.**
+**Upscale and restore photos, upscale videos, and convert SDR footage to HDR on your own PC.**
 
 ![Kandinsky ImageSR 2.0](https://img.shields.io/badge/AI%20model-Kandinsky%20ImageSR%202.0-8b5cf6?style=flat-square)
 ![ComfyUI](https://img.shields.io/badge/engine-ComfyUI-1f1f2e?style=flat-square)
@@ -20,6 +20,7 @@
 ## 👋 About
 
 - **Upscale** at 1×, 2× or 4× with Kandinsky ImageSR 2.0.
+- **Upscale video** at 2× or 4× with RelayVSR, or use the NVIDIA RTX preset for 10-bit HDR. [Video setup and models](#video-upscale-and-hdr)
 - **Deblur** with DeMoE as a standalone tool or as a stage before or after upscale.
 - **Restore and colorize** old photos with DDColor, with controls for scan cleanup, color intensity, and face color.
 - **Remove background** from an upload or a saved result. History keeps the original and the cutout together.
@@ -59,7 +60,7 @@ The installer sets up ComfyUI next to the `upscale` folder and installs the mode
 |---|---|---|
 | **ComfyUI Portable** | ~2 GB download | The engine that runs the AI models |
 | **Kandinsky ImageSR 2.0 nodes** | small | Teaches ComfyUI how to use the upscaling model |
-| **Kandinsky ImageSR 2.0 model** | 8 GB | The AI that does the upscaling |
+| **Kandinsky ImageSR 2.0 BF16** | 8 GB | Full image upscale model (`kandinsky-imagesr-2.0-bf16.safetensors`) |
 | **FLUX.1 VAE** | 0.3 GB | Turns the model's output back into pixels |
 | **BiRefNet** | 0.4 GB | Removes backgrounds |
 | **av1gpu** | ~214 MB download | Encodes full-resolution AVIF files on the NVIDIA GPU |
@@ -85,16 +86,40 @@ Good to know:
 
 When **Deblur with upscale** is on, the app places the **Xync DeMoE Deblur** node before or after Kandinsky in the render graph.
 
-### Video upscale and HDR
+## Video upscale and HDR
 
-Open **Video upscale**, choose an SDR video, and select **RelayVSR 2×**, **RelayVSR 4×**, or **RTX Video Enhance: HDR**. The RTX preset applies 2× Ultra super resolution and 2× frame generation before 10-bit HLG conversion. The app processes the full clip in segments and exports one MP4 with the source audio.
+Open **Video upscale** from the image workspace. All three presets accept SDR footage. Scale applies to both width and height.
 
-Use the preview divider to compare both videos during playback. History opens the saved result and its original when both are available. For an older result without an original attached, use **Choose original** to compare it.
+| Preset | Output dimensions | Output frame rate | Processing |
+|---|---|---|---|
+| RelayVSR 2× | 2× each dimension | Source frame rate | Upscales with the 2× RelayVSR model |
+| RelayVSR 4× | 4× each dimension | Source frame rate | Upscales with the 4× RelayVSR model |
+| RTX Video Enhance: HDR | 2× each dimension | 2× source frame rate | Applies NVIDIA Ultra super resolution, generates intermediate frames, and converts SDR to 10-bit BT.2020 HLG HDR |
 
-Run `Install.bat -IncludeVideo` to install the NVIDIA extension and both RelayVSR model pairs (about 10.6 GB). The video workspace can also download the models. Video export requires FFmpeg on PATH.
+For example, a 1920 × 1080 clip at 30 fps becomes 3840 × 2160 at 30 fps with RelayVSR 2×, or 3840 × 2160 at 60 fps with RTX HDR. [RelayVSR workflow](workflows/xync-video-relayvsr-api.json) · [RTX HDR workflow](workflows/xync-video-hdr-api.json)
 
-- [RelayVSR API workflow](workflows/xync-video-relayvsr-api.json)
-- [RTX HDR API workflow](workflows/xync-video-hdr-api.json)
+### Install video support
+
+1. Make `ffmpeg.exe` available on your Windows `PATH`. Run `ffmpeg -version` in a new PowerShell window to check.
+2. From the project folder, run `.\Install.bat -IncludeVideo -SkipInt8`. This installs the NVIDIA Video Effects extension and both RelayVSR model pairs. The image workspace uses the full Kandinsky BF16 checkpoint. The `-SkipInt8` flag skips the optional **image** fallback. RelayVSR uses its own INT8 video checkpoints.
+3. Double-click `Restart Server.bat`, open **Video upscale**, and select a preset. Its description identifies any missing models, extension, or FFmpeg executable.
+
+### Video models
+
+Each RelayVSR preset needs a diffusion checkpoint in `ComfyUI/models/diffusion_models/` and its matching decoder in `ComfyUI/models/vae/`.
+
+| Preset | Diffusion checkpoint | VAE decoder | Pair download |
+|---|---|---|---|
+| RelayVSR 2× | `relayvsr_x2_lightx2v_int8_convrot.safetensors` | `relayvsr_flash_vae_x2_fp32.safetensors` | 5.29 GB |
+| RelayVSR 4× | `relayvsr_x4_int8_convrot.safetensors` | `relayvsr_flash_vae_x4_fp32.safetensors` | 5.29 GB |
+
+Both pairs total about **10.6 GB**. The video workspace can also download missing RelayVSR weights. The RTX HDR preset uses the NVIDIA Video Effects extension installed by the video installer. [Model download URLs, exact sizes, and SHA-256 checksums](video-models.json)
+
+### Process and export a clip
+
+1. Choose an SDR MP4, MOV, M4V, MKV, or WebM file, select a preset, and click **Process full video**.
+2. The app processes the clip in segments and joins them into one MP4. FFmpeg includes the source audio when present, encoded as AAC. **Cancel** also works during the final export.
+3. Drag the preview divider during playback to compare the original and result, then choose **Download MP4**. History reopens both when the original is available. Use **Choose original** to compare an older result with its source.
 
 ---
 

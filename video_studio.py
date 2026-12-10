@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import suppress
+import errno
 from functools import lru_cache
 import io
 import json
@@ -13,7 +15,7 @@ from uuid import uuid4
 import av
 from aiohttp import ClientError, web
 
-from modelhub import ModelHub
+from modelhub import HEADROOM, ModelHub
 
 
 ROOT = Path(__file__).resolve().parent
@@ -187,6 +189,8 @@ class VideoStudio:
         self.interrupt = interrupt
         self.jobs = {}
         self.tasks = set()
+        self.export_processes = {}
+        self.reserved_upload_bytes = 0
         self.lock = asyncio.Lock()
         self.thumbnails = asyncio.Semaphore(2)
 
@@ -203,28 +207,40 @@ class VideoStudio:
         ])
         app.on_cleanup.append(self.cleanup)
 
+    def check_upload_space(self, extra_bytes):
+        if shutil.disk_usage(self.inputs).free < HEADROOM + self.reserved_upload_bytes + extra_bytes:
+            raise web.HTTPInsufficientStorage(text="Free disk space for the source and output videos.")
+
     async def upload(self, request):
         suffix = Path(request.query.get("name", "")).suffix.lower()
         if suffix not in VIDEO_SUFFIXES:
             raise web.HTTPUnsupportedMediaType(text="Choose an MP4, MOV, M4V, MKV or WebM video.")
-        headroom = shutil.disk_usage(self.inputs).free - 1024 ** 3
-        if request.content_length is not None and request.content_length > headroom:
-            raise web.HTTPInsufficientStorage(text="Free disk space for the source and output videos.")
         target = self.inputs / f"video_{uuid4().hex}{suffix}"
         complete = False
+        # Reservations cover only bytes still to write. Checks and writes run on the
+        # event loop without yielding, including for streams without Content-Length.
+        remaining = request.content_length or 0
+        self.check_upload_space(remaining)
+        self.reserved_upload_bytes += remaining
         try:
-            written = 0
             with target.open("xb") as file:
                 async for data in request.content.iter_chunked(1024 * 1024):
-                    written += len(data)
-                    if written > headroom:
-                        raise web.HTTPInsufficientStorage(text="Free disk space for the source and output videos.")
+                    covered = min(remaining, len(data))
+                    self.check_upload_space(len(data) - covered)
                     file.write(data)
+                    file.flush()
+                    remaining -= covered
+                    self.reserved_upload_bytes -= covered
             info = await asyncio.to_thread(clip_info, target)
             complete = True
         except (ValueError, av.FFmpegError) as error:
             raise web.HTTPBadRequest(text="The uploaded file could not be read as video.") from error
+        except OSError as error:
+            if error.errno == errno.ENOSPC:
+                raise web.HTTPInsufficientStorage(text="Free disk space for the source and output videos.") from error
+            raise
         finally:
+            self.reserved_upload_bytes -= remaining
             if not complete:
                 target.unlink(missing_ok=True)
         return web.json_response({"source": target.name, **info})
@@ -237,14 +253,24 @@ class VideoStudio:
                                               self.engine(request, "/object_info/RTXTrueHDR"))
         except (ClientError, TimeoutError, web.HTTPBadRequest):
             return web.json_response({"message": "Starting video engine…", "modes": {}, "presets": VIDEO_MODES})
-        return web.json_response({
-            "message": "Local engine ready" if ffmpeg else "FFmpeg is missing from PATH.",
-            "presets": VIDEO_MODES,
-            "modes": {
-                **{mode: bool(ffmpeg and relay and not (set(files) & missing)) for mode, files in RELAY_FILES.items()},
-                "hdr": bool(ffmpeg and hdr),
-            },
-        })
+        reasons = {}
+        for mode, files in RELAY_FILES.items():
+            needs = []
+            if not relay:
+                needs.append("the ComfyUI RelayVSR node")
+            if missing.intersection(files):
+                needs.append(f"the {VIDEO_MODES[mode]['label']} models")
+            if needs:
+                reasons[mode] = "Missing " + " and ".join(needs) + "."
+        if not hdr:
+            reasons["hdr"] = "Missing the NVIDIA RTX HDR extension."
+        if not ffmpeg:
+            for mode in VIDEO_MODES:
+                reasons[mode] = ("FFmpeg is missing from PATH. " + reasons.get(mode, "")).rstrip()
+        modes = {mode: mode not in reasons for mode in VIDEO_MODES}
+        message = ("All video modes available" if all(modes.values()) else
+                   "Some video modes available" if any(modes.values()) else "No video modes available")
+        return web.json_response({"message": message, "modes": modes, "reasons": reasons, "presets": VIDEO_MODES})
 
     async def model_status(self, request):
         return web.json_response(self.models.status())
@@ -308,12 +334,22 @@ class VideoStudio:
         return web.json_response(record)
 
     async def cancel(self, request):
-        record = self.jobs.get(request.match_info["id"])
+        job_id = request.match_info["id"]
+        record = self.jobs.get(job_id)
         if record is None:
             raise web.HTTPNotFound()
         if record["state"] in ACTIVE:
             record["cancel_requested"] = True
+            process = self.export_processes.get(job_id)
+            if process is not None:
+                self.stop_export(process)
         return web.json_response(record)
+
+    @staticmethod
+    def stop_export(process):
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
 
     async def history(self, request):
         try:
@@ -434,12 +470,18 @@ class VideoStudio:
                         stdout=subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
+                    self.export_processes[job_id] = process
                     try:
+                        # A cancel request can arrive while the child is starting.
+                        if record["cancel_requested"]:
+                            self.stop_export(process)
                         _, errors = await process.communicate()
                     finally:
-                        if process.returncode is None:
-                            process.kill()
-                            await process.wait()
+                        self.export_processes.pop(job_id, None)
+                        self.stop_export(process)
+                        await process.wait()
+                    if record["cancel_requested"]:
+                        return
                     if process.returncode:
                         raise RuntimeError(errors.decode(errors="replace").strip())
                     await asyncio.to_thread(encoded_part, combined, sum(part[2] for part in parts), mode)

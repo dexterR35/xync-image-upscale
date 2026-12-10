@@ -1,0 +1,128 @@
+import asyncio
+import json
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from aiohttp import web
+
+import video_studio as video
+
+
+class VideoStudioTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.inputs = self.root / "input"
+        self.inputs.mkdir()
+        self.studio = video.VideoStudio(self.root / "models", self.inputs, self.root / "output",
+                                       AsyncMock(), AsyncMock())
+
+    async def test_overlapping_uploads_share_space_and_release_it_on_disconnect(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold_stream(_):
+            yield b"1234"
+            started.set()
+            await release.wait()
+            raise ConnectionResetError()
+
+        async def send_stream(_):
+            yield b"abc"
+
+        def request(size, stream):
+            return SimpleNamespace(query={"name": "clip.mp4"}, content_length=size,
+                                   content=SimpleNamespace(iter_chunked=stream))
+
+        def disk_usage(_):
+            used = sum(p.stat().st_size for p in self.inputs.iterdir())
+            return SimpleNamespace(free=video.HEADROOM + 10 - used)
+
+        with patch.object(video.shutil, "disk_usage", disk_usage), patch.object(video, "clip_info", return_value={}):
+            first = asyncio.create_task(self.studio.upload(request(8, hold_stream)))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                for length in (3, None):
+                    with self.assertRaises(web.HTTPInsufficientStorage):
+                        await self.studio.upload(request(length, send_stream))
+                self.assertEqual(len(list(self.inputs.iterdir())), 1)
+            finally:
+                release.set()
+                with self.assertRaises(ConnectionResetError):
+                    await first
+            self.assertEqual(list(self.inputs.iterdir()), [])
+            self.assertEqual(self.studio.reserved_upload_bytes, 0)
+            self.assertEqual((await self.studio.upload(request(None, send_stream))).status, 200)
+
+    async def test_status_matches_available_modes(self):
+        self.studio.engine.side_effect = lambda _, path: {"node": {}} if "Relay" in path else {}
+        with patch.object(video.shutil, "which", return_value="ffmpeg"):
+            status = json.loads((await self.studio.status(None)).text)
+            self.assertFalse(any(status["modes"].values()))
+            self.assertIn("No video modes", status["message"])
+            self.assertIn("models", status["reasons"]["relay2"])
+            self.assertIn("extension", status["reasons"]["hdr"])
+            with patch.object(self.studio.models, "missing", return_value=video.MODEL_ENTRIES[2:]):
+                partial = json.loads((await self.studio.status(None)).text)
+                self.assertEqual(partial["modes"], {"relay2": True, "relay4": False, "hdr": False})
+                self.assertNotIn("relay2", partial["reasons"])
+            self.studio.engine.side_effect = None
+            self.studio.engine.return_value = {"node": {}}
+            with patch.object(self.studio.models, "missing", return_value=[]):
+                ready = json.loads((await self.studio.status(None)).text)
+                self.assertTrue(all(ready["modes"].values()))
+                self.assertFalse(ready["reasons"])
+        with patch.object(video.shutil, "which", return_value=None):
+            missing = json.loads((await self.studio.status(None)).text)
+            self.assertFalse(any(missing["modes"].values()))
+            self.assertTrue(all("FFmpeg" in reason for reason in missing["reasons"].values()))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg needed for the export test")
+    async def test_cancel_during_final_mux_reaps_ffmpeg(self):
+        ffmpeg = shutil.which("ffmpeg")
+        clip = self.inputs / "source.mp4"
+        subprocess.run([ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "color=s=32x32:r=2:d=3",
+                        "-c:v", "mpeg4", str(clip)], check=True)
+        # Supply one completed segment in place of a GPU render.
+        async def engine(_, route, payload=None):
+            if route == "/prompt":
+                prefix = payload["prompt"]["10"]["inputs"]["filename_prefix"]
+                part = self.studio.outputs / (prefix + ".mp4")
+                shutil.copyfile(clip, part)
+                self.studio.wait_for_part = AsyncMock(return_value={
+                    "subfolder": str(part.parent.relative_to(self.studio.outputs)), "filename": part.name})
+                return {"prompt_id": "segment"}
+            self.fail(route)
+
+        self.studio.engine = engine
+        job = "cancel-test"
+        self.studio.jobs[job] = {"state": "queued", "cancel_requested": False}
+        spawn = asyncio.create_subprocess_exec
+        started = asyncio.Event()
+
+        async def slow_mux(program, *args, **kwargs):
+            process = await spawn(program, "-readrate", "0.1", *args, **kwargs)
+            started.set()
+            return process
+
+        with patch.object(asyncio, "create_subprocess_exec", slow_mux):
+            task = asyncio.create_task(self.studio.run(None, job, clip, clip.name, "relay2", ffmpeg))
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                process = self.studio.export_processes[job]
+                self.assertIsNone(process.returncode)
+                await self.studio.cancel(SimpleNamespace(match_info={"id": job}))
+                await asyncio.wait_for(task, 5)
+                self.assertIsNotNone(process.returncode)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(self.studio.jobs[job]["state"], "cancelled")
+        self.assertFalse(self.studio.export_processes)
+        self.assertFalse(list(self.studio.outputs.rglob("*.mp4")))
