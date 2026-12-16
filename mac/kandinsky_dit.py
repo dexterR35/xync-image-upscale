@@ -58,22 +58,48 @@ def _shapes():
         yield attn + "out_layer.bias", (d,)
 
 
-def _load(path, device, dtype):
+def _stream_for(device):
+    if device.type != "mps":
+        return False
+    budget = getattr(torch.mps, "recommended_max_memory", None)
+    if budget is None:
+        return True
+    try:
+        return (budget() or 0) < 11 * 1024**3
+    except (RuntimeError, NotImplementedError):
+        return True
+
+
+def _transfer(name, tensor, device, dtype):
+    # Intel MPS cannot receive BF16, even as a temporary. Convert a single
+    # tensor at a time on the host. Keep conditioning and normalization in FP32.
+    kind = torch.float32 if name.endswith(("_table", "_norm.weight")) else dtype
+    return tensor.to(kind).to(device)
+
+
+def _load(path, device, dtype, stream):
     weights = {}
+    blocks = [{} for _ in range(_BLOCKS)] if stream else None
     with safe_open(str(path), framework="pt", device="cpu") as source:
         expected = dict(_shapes())
         if set(source.keys()) != expected.keys():
             raise ValueError("Expected the dense Kandinsky ImageSR 2.0 BF16 model.")
-        # Intel MPS cannot receive BF16, even as a temporary. Convert a single
-        # tensor at a time on the host. Keep the conditioning tables in FP32.
         for name in source.keys():
             tensor = source.get_tensor(name)
             storage = torch.float32 if name.endswith("_table") else torch.bfloat16
             if tuple(tensor.shape) != expected[name] or tensor.dtype != storage:
                 raise ValueError(f"Incompatible Kandinsky tensor: {name}")
-            kind = torch.float32 if name.endswith(("_table", "_norm.weight")) else dtype
-            weights[name] = tensor.to(kind).to(device)
-    return weights
+            if stream and name.startswith("visual_transformer_blocks."):
+                # Preserve the original safetensors memory mapping. No second
+                # copy of the full checkpoint in system or device memory.
+                blocks[int(name.split(".")[1])][name] = tensor
+            else:
+                weights[name] = _transfer(name, tensor, device, dtype)
+    return weights, blocks
+
+
+def _linear(weights, name, x):
+    return F.linear(x, weights[name + ".weight"], weights.get(name + ".bias"))
 
 
 def _rotation(height, width, device):
@@ -99,22 +125,18 @@ def _rotate(x, weight, rotation):
 def _attention(q, k, v, chunk=256):
     # Split only the queries. Every patch still attends to all 4096 keys.
     q, k, v = (t.transpose(1, 2).contiguous() for t in (q, k, v))
-    if q.is_cuda:
-        parts = [F.scaled_dot_product_attention(part, k, v) for part in q.split(chunk, dim=2)]
-        mixed = torch.cat(parts, dim=2)
-    else:
-        # Intel MPS on PyTorch 2.2 has no fused attention kernel. Use basic
-        # operations with FP32 logits and at most 80 MiB per score tensor.
-        n = q.shape[0] * q.shape[1]
-        rows = min(chunk, max(1, (20 * 1024**2) // (n * k.shape[2])))
-        keys = k.flatten(0, 1).float().transpose(1, 2)
-        values = v.flatten(0, 1).float()
-        parts = []
-        for part in q.flatten(0, 1).split(rows, dim=1):
-            scores = torch.bmm(part.float() * (q.shape[-1] ** -0.5), keys)
-            parts.append(torch.bmm(scores.softmax(-1), values).to(v.dtype))
-            del scores
-        mixed = torch.cat(parts, dim=1).reshape_as(q)
+    # Avoid a dependency on fused attention on Intel MPS. Use basic
+    # operations with FP32 logits and at most 80 MiB per score tensor.
+    n = q.shape[0] * q.shape[1]
+    rows = min(chunk, max(1, (20 * 1024**2) // (n * k.shape[2])))
+    keys = k.flatten(0, 1).float().transpose(1, 2)
+    values = v.flatten(0, 1).float()
+    parts = []
+    for part in q.flatten(0, 1).split(rows, dim=1):
+        scores = torch.bmm(part.float() * (q.shape[-1] ** -0.5), keys)
+        parts.append(torch.bmm(scores.softmax(-1), values).to(v.dtype))
+        del scores
+    mixed = torch.cat(parts, dim=1).reshape_as(q)
     return mixed.transpose(1, 2).flatten(2)
 
 
@@ -131,30 +153,33 @@ class DiT:
     the source image before encoding. The factor only selects conditioning.
     """
 
-    def __init__(self, path: Path, device: torch.device, dtype: torch.dtype):
+    def __init__(self, path: Path, device: torch.device, dtype: torch.dtype, *, stream=None):
         self.device = torch.device(device)
         self.dtype = dtype
-        self.weights = _load(path, self.device, dtype)
-
-    def _linear(self, name, x):
-        return F.linear(x, self.weights[name + ".weight"], self.weights.get(name + ".bias"))
+        if stream is None:
+            stream = _stream_for(self.device)
+        self.weights, self.blocks = _load(path, self.device, dtype, stream)
 
     def _block(self, x, index, row, rotation):
+        weights = self.weights
+        if self.blocks is not None:
+            weights = {key: _transfer(key, value, self.device, self.dtype)
+                       for key, value in self.blocks[index].items()}
         name = f"visual_transformer_blocks.{index}."
         attn = name + "self_attention."
         ff = name + "feed_forward."
-        shift, scale, gate, ff_shift, ff_scale, ff_gate = self.weights[name + "modulation_table"][row].unbind()
-        qkv = self._linear(attn + "to_qkv", _adapt(x, shift, scale, self.dtype))
+        shift, scale, gate, ff_shift, ff_scale, ff_gate = weights[name + "modulation_table"][row].unbind()
+        qkv = _linear(weights, attn + "to_qkv", _adapt(x, shift, scale, self.dtype))
         q, k, v = qkv.reshape(*x.shape[:2], 3, -1, _HEAD).unbind(2)
-        q = _rotate(q, self.weights[attn + "query_norm.weight"], rotation)
-        k = _rotate(k, self.weights[attn + "key_norm.weight"], rotation)
+        q = _rotate(q, weights[attn + "query_norm.weight"], rotation)
+        k = _rotate(k, weights[attn + "key_norm.weight"], rotation)
         mixed = _attention(q, k, v)
         del qkv, q, k, v
         # The gates and bias can drive the residual beyond FP16 range.
-        x = x + self._linear(attn + "out_layer", mixed).float() * gate
-        x = x + self.weights[name + "xattn_bias_table"][row]
-        hidden = self._linear(ff + "in_layer", _adapt(x, ff_shift, ff_scale, self.dtype))
-        return x + self._linear(ff + "out_layer", F.gelu(hidden)).float() * ff_gate
+        x = x + _linear(weights, attn + "out_layer", mixed).float() * gate
+        x = x + weights[name + "xattn_bias_table"][row]
+        hidden = _linear(weights, ff + "in_layer", _adapt(x, ff_shift, ff_scale, self.dtype))
+        return x + _linear(weights, ff + "out_layer", F.gelu(hidden)).float() * ff_gate
 
     @torch.inference_mode()
     def __call__(self, latent: torch.Tensor, factor: int, creativity: int) -> torch.Tensor:
@@ -167,11 +192,14 @@ class DiT:
         # Input packs pixels before channels. The output projection instead
         # packs channels before pixels, as in pixel shuffle.
         patches = scaled.reshape(b, c, h // 2, 2, w // 2, 2).permute(0, 2, 4, 3, 5, 1)
-        x = self._linear("visual_embeddings.in_layer", patches.reshape(b, -1, 64).to(self.dtype)).float()
+        x = _linear(self.weights, "visual_embeddings.in_layer", patches.reshape(b, -1, 64).to(self.dtype)).float()
         for index in range(_BLOCKS):
             x = self._block(x, index, row, rotation)
+            if self.blocks is not None and self.device.type == "mps":
+                # Finish pending Metal work before uploading the next block.
+                torch.mps.synchronize()
         shift, scale = self.weights["out_layer.modulation_table"][row].unbind()
-        velocity = self._linear("out_layer.out_layer", _adapt(x, shift, scale, self.dtype))
+        velocity = _linear(self.weights, "out_layer.out_layer", _adapt(x, shift, scale, self.dtype))
         velocity = velocity.reshape(b, h // 2, w // 2, c, 2, 2).permute(0, 3, 1, 4, 2, 5).reshape_as(scaled)
         restored = (scaled - step * velocity.float()) / _SCALE
         if not torch.isfinite(restored).all().item():

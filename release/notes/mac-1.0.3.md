@@ -1,0 +1,5 @@
+- Replaced the previous Mac engine with Kandinsky ImageSR 2.0 and the same FLUX VAE used by Windows. All three scales require a working Metal GPU. Any failure stops processing.
+- Added native Apple Silicon and Intel builds, the 0–8 Creativity slider, Faithful, Balanced and Texture presets, Protect details with two creativity levels, mask feathering and color noise reduction.
+- Added the Models download control and resumable, verified downloads. Saved weights and History remain outside the application. This migration requires one full DMG install and about 8.3 GB of new model files.
+- Added optional DeMoE CPU deblurring for non-commercial use. Video, background removal, colorization, INT8 and retouch are still Windows-only.
+- This beta needs testing on physical Mac GPUs. The model alone occupies about 8 GB before working buffers. Use a Mac with enough additional memory for the system and the processing pipeline.

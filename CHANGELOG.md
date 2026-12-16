@@ -1,3 +1,11 @@
+# Xync Upscale for Mac v1.0.3 beta
+
+- Both Mac builds use the same Kandinsky ImageSR 2.0 BF16 checkpoint and FLUX VAE as Windows. They require a supported Metal GPU.
+- Added native Apple Silicon and Intel builds, 1×, 2× and 4×, the three Creativity presets, mask painting, separate inside and outside values, feathering, color noise reduction and optional DeMoE deblur.
+- Install the new DMG once, then download about 8.3 GB of models through the Models button. Future app updates keep compatible weights in Application Support.
+
+See the [Mac guide](mac/README.md) for hardware requirements, installation and the limits of this beta. Windows remains on v1.0.2.
+
 # Xync Upscale v1.0.2
 
 [Windows setup](https://github.com/dexterR35/xync-image-upscale/releases/tag/v1.0.2) · [Intel Mac Metal beta](https://github.com/dexterR35/xync-image-upscale/releases/tag/mac-v1.0.2)

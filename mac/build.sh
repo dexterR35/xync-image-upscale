@@ -10,6 +10,7 @@ case "$arch" in
 esac
 [[ "$arch" == "$(python -c 'import platform; print(platform.machine())')" ]]
 export MACOSX_DEPLOYMENT_TARGET=13.0
+export PYTORCH_ENABLE_MPS_FALLBACK=0
 version="${XYNC_VERSION:-1.0.3}"
 python - "$version" <<'PY'
 import re, sys
@@ -105,3 +106,6 @@ hdiutil detach "$work/mount"
 trap - EXIT
 (cd dist/mac && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
 ls -lh "$dmg"
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    printf 'engine=%s\n' "$engine/XyncEngine" >> "$GITHUB_OUTPUT"
+fi

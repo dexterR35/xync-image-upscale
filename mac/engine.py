@@ -51,6 +51,8 @@ class KandinskyEngine:
 
     def request_download(self, deblur=False):
         store = self.stores[deblur]
+        if self.problem:
+            return dict(self.models(deblur), state="error", message=self.problem)
         if not self.checking and not self.downloading and any(store.missing()):
             store.state = "downloading"
             self.download = asyncio.create_task(self._download(store))
@@ -71,12 +73,12 @@ class KandinskyEngine:
 
     async def start(self):
         try:
+            for store in self.stores:
+                await store.scan()
             self.device = await asyncio.wait_for(self._worker("--probe"), 100)
             if not self.device:
                 raise RuntimeError("Metal failed to confirm readiness.")
             logging.info("Kandinsky backend ready on %s", self.device)
-            for store in self.stores:
-                await store.scan()
         except Exception as exc:
             logging.exception("Kandinsky startup failed")
             self.problem = str(exc) if isinstance(exc, RuntimeError) else "Kandinsky startup failed. See View → Show Engine Log."

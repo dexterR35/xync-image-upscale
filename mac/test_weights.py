@@ -142,6 +142,8 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(level="ERROR"):
             await self.engine.start()
         self.assertFalse(self.engine.ready)
+        self.assertEqual(self.engine.models()["missing"], 0)
+        self.assertEqual(self.engine.request_download()["state"], "error")
         with self.assertRaisesRegex(RuntimeError, "Metal"):
             await self.engine.run("input", "output", 2, Mock())
         self.spawn.assert_awaited_once()

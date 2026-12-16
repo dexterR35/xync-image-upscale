@@ -1,38 +1,51 @@
-# Xync Upscale for Mac · Intel Metal beta
+# Xync Upscale for Mac · Kandinsky Metal beta
 
-This beta targets the 2020 Intel iMac with a Radeon Pro 5700 XT. It runs locally on macOS Ventura 13 or later. Drag **Xync Upscale.app** to **Applications** and eject the DMG. The app includes the model, Metal library and runtime. Image processing works offline.
+Xync uses the same Kandinsky ImageSR 2.0 BF16 checkpoint and FLUX VAE as the standard Windows image workflow. One local Metal pipeline handles 1× enhancement and 2× and 4× upscaling. The app stops with a visible error if the model, available memory or Metal device cannot process the image.
 
-The beta uses an ad hoc signature and has no Apple Developer ID notarization. Before opening, compare the SHA-256 with the checksum for the DMG in the [Mac release](https://github.com/dexterR35/xync-image-upscale/releases/tag/mac-v1.0.2). Review [Apple’s advice on opening downloaded apps](https://support.apple.com/en-us/102445) if macOS warns about the publisher.
+## Choose a Mac build
 
-## Updates
+Use **Apple menu → About This Mac**. Download the matching disk image from [Mac releases](https://github.com/dexterR35/xync-image-upscale/releases).
 
-If you have beta 1, finish your jobs, quit Xync and replace the old copy in Applications using the 1.0.2 DMG. Keep the name **Xync Upscale.app**. The disk image includes a model for first installations.
+| Your Mac | Disk image |
+|---|---|
+| Intel processor and compatible AMD Metal graphics, including the 2020 iMac with Radeon Pro 5700 XT | Intel |
+| Apple M series chip, including M1, M2, M3, M4 and M5 | AppleSilicon |
 
-From 1.0.2, Xync checks GitHub for new Intel Mac versions at startup. Choose **Xync Upscale → Check for Updates**, finish all jobs, save your work and click **Update Now**. Xync verifies the signed ZIP, reuses the installed model and reopens the workspace. Leave the ZIP to the updater. If the installed model is missing or incompatible, use the full DMG for that version. Your History stays in Application Support.
+The beta targets macOS Ventura 13 or later with PyTorch Metal support. The main model uses about 8 GB of GPU memory before working buffers. Allow substantial headroom for macOS, the display, and temporary buffers. Start with a small image. Memory use and speed vary with the hardware. This app runs on macOS only.
 
-## First test
+The beta uses an ad hoc signature and has no Apple Developer ID notarization. Compare the DMG's SHA-256 with the checksum on its release page. Review [Apple’s advice on opening downloaded apps](https://support.apple.com/en-us/102445) if macOS warns about the publisher.
 
-1. Open the app and check **Processing**. Expect **Metal** and the Radeon’s name. The app runs a tiny image through all 34 convolution layers and checks the result against reference pixels. A failed check disables submission and keeps the reason visible.
-2. Choose a small photo, select **2×** and click **Upscale image**. Use **New image** to add another job, then press **⌘R**. The same queue, thumbnails and progress should return.
-3. Select a completed result. Move the divider to compare it to the original. Use **Save PNG** or **⌘S** to export. The **File** menu can open the History folder.
-4. If the engine fails, open **View → Show Engine Log**. Include your macOS version, GPU name, image dimensions and the error message when reporting a problem. Avoid sharing private media or paths.
+## First install or migration
 
-Keep the app open during a render. Closing the window stops unfinished jobs. Saved images, originals and History stay in `~/Library/Application Support/Xync Upscale for Mac`. The workspace talks to a private 127.0.0.1 port with a launch-specific session. It does not start a tunnel.
+1. Finish any jobs and quit Xync. Open the DMG, drag **Xync Upscale.app** to **Applications**, and replace the old copy. Eject the disk. Beta 1 and 1.0.2 need this one-time manual installation to switch engines.
+2. Launch Xync. Choose **Download models** to install about 8.3 GB of weights. The app checks the same file sizes and SHA-256 digests as Windows. Interrupted transfers can resume. Processing works offline once both files are verified.
+3. Choose an image. Select **1×** to enhance at the original size, **2×** to double both dimensions, or **4×** to quadruple them. Start with **Balanced**.
+4. Choose **Faithful**, **Balanced** or **Texture**, or set Creativity from 0 to 8. Raising Creativity can generate details that were absent in the original. For sensitive areas, enable **Protect details**, paint a mask and adjust the inside and outside values and feathering.
+5. Turn on **Reduce color noise** for colored speckles. **Deblur with upscale** is optional. Its DeMoE CPU filter requires a separate download and non-commercial use. The upscaler itself always uses Kandinsky on Metal.
+6. Use **New image** to queue another job. Select a thumbnail to reopen a job. **History** in the top bar shows saved results. **File → Show History Folder** opens the output directory. Press **⌘S** to save a PNG.
 
-## Scope
+Closing the app ends unfinished jobs. History, originals, masks and models stay in `~/Library/Application Support/Xync Upscale for Mac`. The workspace uses a private loopback session and never starts a public tunnel.
 
-- Local 1× enhancement and 2× / 4× image upscaling. The interface and image queue use the shared Xync web assets inside a Swift AppKit and WebKit window.
-- [Real-ESRGAN general x4v3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) by Xintao Wang and contributors. Xync evaluates the SRVGGNetCompact weights in Metal. Each 256-pixel tile has 34 pixels of context where available. The final layer reconstructs 4× pixels, which are averaged for smaller scales. The app resizes transparency separately.
-- Input under 30 MB, up to 16 megapixels. Maximum output 64 megapixels. Each side must stay below 25,000 pixels. A 4× upscale accepts up to 4 megapixels of input.
-- Results differ from Windows Kandinsky. This image beta excludes video, NVIDIA tools, advanced photo edits and the Windows model manager.
+## Updates and troubleshooting
 
-## Build and verification
+From Mac 1.0.3 onward, use **Xync Upscale → Check for Updates** and **Update Now**. Xync verifies the update for your CPU architecture and keeps compatible weights and saved work in place. The update ZIP is reserved for the app. A failed launch triggers a rollback.
 
-On an Intel Mac with Xcode 16.4 including the Metal tools, Python 3.12 and a fresh virtual environment, run from the project root.
+If the GPU check or an upscale fails, open **View → Show Engine Log**. Include your macOS version, GPU name, image dimensions and error when reporting a problem. Exclude private paths and media. The beta has no alternative upscaler or CPU inference mode.
+
+## Scope and verification
+
+- Image inputs under 30 MB, up to 16 megapixels. Outputs up to 64 megapixels, under 25,000 pixels per side. 4× accepts at most 4 megapixels of input.
+- [Kandinsky ImageSR 2.0](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0) by Kandinsky Lab, using the [NidAll folded checkpoint](https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI) and FLUX VAE in [models.json](../models.json). The checkpoint is stored in BF16. Mac computes the transformer using FP16 and FP32 and the VAE in FP32. Outputs may differ slightly from CUDA.
+- One 1024-pixel output tile at a time, with 25% overlap and pixel-space blending. Masks use separate Kandinsky passes where both creativity levels apply. Transparency is preserved independently.
+- Windows-only tools such as video, INT8 acceleration, background removal, colorization and automatic photo retouch are outside this image-upscaling beta.
+
+Build on the target architecture with Xcode 16.4 and Python 3.12. To exercise all three scales with the actual checkpoint on a physical Mac, first install the models in Xync and then run the last command.
 
 ```sh
 python -m pip install --only-binary=:all: -r mac/requirements.txt
 bash mac/build.sh
+weights="$HOME/Library/Application Support/Xync Upscale for Mac/models"
+python -m mac.check_kandinsky --model "$weights/kandinsky-imagesr-2.0-bf16.safetensors" --vae "$weights/ae.safetensors"
 ```
 
-The build pins the model digest, converts its fixed tensor layout without loading pickle code and compiles the Metal library for Intel Macs. It also compiles the convolution into a SIMD verification path for small test images. The build compares samples against PyTorch, tests queue and PNG export, mounts the DMG and starts the bundled app in a WebKit smoke test. On a build machine with Metal devices the build additionally exercises the GPU. An Intel VM without a suitable GPU cannot verify the Radeon path. Production requires a real Metal device and never silently falls back to the test implementation.
+The build checks native packaging, the runtime, WebKit controls, queue, signatures, update, rollback and the mounted DMG. A virtual runner without Metal cannot validate physical GPU execution. The real-weight diagnostic requires Metal by default.

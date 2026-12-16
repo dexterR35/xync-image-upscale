@@ -14,6 +14,7 @@ from PIL import Image
 import torch
 
 from mac.kandinsky import upscale, release
+from mac.kandinsky_dit import _attention
 from mac.weights import CORE, DEBLUR
 
 
@@ -24,8 +25,8 @@ def probe():
         raise RuntimeError("Kandinsky requires a supported Metal GPU. Check macOS and the Mac build you installed.")
     gpu = torch.device("mps")
     # Exercise the actual precisions used by the transformer and codec.
-    x = torch.ones((1, 1, 8, 128), device=gpu, dtype=torch.float16)
-    y = torch.nn.functional.scaled_dot_product_attention(x, x, x)
+    x = torch.ones((1, 8, 1, 128), device=gpu, dtype=torch.float16)
+    y = _attention(x, x, x).unsqueeze(1)
     z = torch.nn.functional.conv2d(y.float(), torch.ones(1, 1, 3, 3, device=gpu))
     if abs(z.mean().item() - 9) > .02:
         raise RuntimeError("The Metal runtime failed the Kandinsky operator check.")

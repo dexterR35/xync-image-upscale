@@ -20,9 +20,9 @@
 | Platform | Install | Updates |
 |---|---|---|
 | Windows 10 or 11 x64, supported NVIDIA GPU | [Windows installer](https://github.com/dexterR35/xync-image-upscale/releases/latest/download/Xync-Upscale-Setup-x64.exe) · [Windows guide](windows/README.md) | **Check for updates** at the bottom of the window |
-| Intel Mac with Metal, macOS 13 or later | [Mac 1.0.2 DMG](https://github.com/dexterR35/xync-image-upscale/releases/download/mac-v1.0.2/Xync-Upscale-Mac-1.0.2-Intel.dmg) · [Intel image beta guide](mac/README.md) | **Xync Upscale → Check for Updates** |
+| Mac with Metal, macOS 13 or later | [Intel DMG](https://github.com/dexterR35/xync-image-upscale/releases/download/mac-v1.0.3/Xync-Upscale-Mac-1.0.3-Intel.dmg) · [Apple Silicon DMG](https://github.com/dexterR35/xync-image-upscale/releases/download/mac-v1.0.3/Xync-Upscale-Mac-1.0.3-AppleSilicon.dmg) · [Kandinsky Mac guide](mac/README.md) | **Xync Upscale → Check for Updates** |
 
-If you have 1.0.1, finish your jobs and quit Xync. Install the new version once. On Windows choose **Repair / update** at the existing location. On Mac replace the app in Applications. Starting with 1.0.2, choose **Update now** for future releases. The updater verifies the download and reuses the installed models.
+On Windows 1.0.1, finish your jobs, quit Xync and choose **Repair / update** at the existing location. On Mac 1.0.1 or 1.0.2, replace the app in Applications from the matching DMG, then choose **Download models** once to install Kandinsky and the FLUX VAE. From Windows 1.0.2 and Mac 1.0.3 onward, choose **Update now** for future releases. The updater verifies the download and reuses compatible models.
 
 See [all releases](https://github.com/dexterR35/xync-image-upscale/releases) for checksums and recent Mac builds. Maintainers can [publish a new version with a Git tag](release/README.md).
 

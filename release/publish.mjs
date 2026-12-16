@@ -34,6 +34,8 @@ export function releaseNotes(c, changes) {
 }
 
 function changes(c) {
+  const platformNote = 'release/notes/' + (c.prerelease ? 'mac-' : 'win-') + c.version + '.md';
+  if (existsSync(platformNote)) return readFileSync(platformNote,'utf8').trim();
   const note = 'release/notes/' + c.version + '.md';
   if (existsSync(note)) return readFileSync(note,'utf8').trim();
   const prior = git('tag','--merged','HEAD').split('\n').flatMap(tag=>{

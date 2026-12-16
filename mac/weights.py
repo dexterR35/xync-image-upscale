@@ -41,9 +41,12 @@ DEBLUR = (
 
 
 def stamp(path):
-    if path.is_symlink() or not path.is_file():
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        s = path.stat()
+    except FileNotFoundError:
         return None
-    s = path.stat()
     return s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
 
 
@@ -52,9 +55,12 @@ async def verified(path, spec):
     if initial is None or initial[1] != spec.size:
         return False
     checksum = hashlib.sha256()
-    with path.open("rb") as source:
-        while chunk := await asyncio.to_thread(source.read, 4 << 20):
-            checksum.update(chunk)
+    try:
+        with path.open("rb") as source:
+            while chunk := await asyncio.to_thread(source.read, 4 << 20):
+                checksum.update(chunk)
+    except FileNotFoundError:
+        return False
     return initial == stamp(path) and checksum.hexdigest() == spec.sha
 
 
@@ -85,6 +91,7 @@ class Store:
                     total=total, done=total-left+partial, file=self.file, message=self.message)
 
     async def scan(self):
+        self.good.clear()
         self.state = "downloading"
         for spec in self.specs:
             self.file, self.message = spec.name, "Checking models…"

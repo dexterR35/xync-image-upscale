@@ -46,6 +46,33 @@ class DiTTests(unittest.TestCase):
         full = torch.einsum("bhnm,bmhd->bnhd", scores.softmax(-1), v).flatten(2)
         torch.testing.assert_close(output, full)
 
+    def test_metal_memory_policy(self):
+        device = torch.device("mps")
+        for gib, expected in ((None, True), (7, True), (10, True), (11, False), (16, False)):
+            with patch.object(torch.mps, "recommended_max_memory", create=True,
+                              return_value=gib and gib * 1024**3):
+                self.assertEqual(dit._stream_for(device), expected)
+        self.assertFalse(dit._stream_for(torch.device("cpu")))
+
+    def test_streamed_blocks_match_resident_weights(self):
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(dit, _WIDTH=128, _BLOCKS=2):
+            path = Path(folder) / "stream.safetensors"
+            generator = torch.Generator().manual_seed(7)
+            state = {k: (torch.randn(shape, generator=generator) * .1).to(
+                torch.float32 if k.endswith("_table") else torch.bfloat16)
+                for k, shape in dit._shapes()}
+            save_file(state, str(path))
+            resident = dit.DiT(path, "cpu", torch.float32, stream=False)
+            streamed = dit.DiT(path, "cpu", torch.float32, stream=True)
+            self.assertEqual(len(streamed.weights), 5)
+            self.assertEqual(len(streamed.blocks), 2)
+            name = "visual_transformer_blocks.1.feed_forward.in_layer.weight"
+            self.assertEqual(streamed.blocks[1][name].dtype, torch.bfloat16)
+            for level in (1, 8):
+                raw = torch.randn(1, 16, 8, 6, generator=generator)
+                torch.testing.assert_close(streamed(raw, 4, level), resident(raw, 4, level), rtol=0, atol=0)
+            del streamed, resident
+
     def test_one_step_and_layout(self):
         # A tiny checkpoint with one block and predictable per-pixel velocity.
         with tempfile.TemporaryDirectory() as folder, patch.multiple(dit, _WIDTH=128, _BLOCKS=1):
@@ -66,6 +93,11 @@ class DiTTests(unittest.TestCase):
             normalized = torch.nn.functional.layer_norm(channels.movedim(1, -1), (128,)).movedim(-1, 1)
             velocity = torch.nn.functional.pixel_shuffle(normalized[:, :64] + torch.arange(64)[:, None, None], 2)
             torch.testing.assert_close(restored, latent - velocity * .244 / .3611)
+            if torch.backends.mps.is_available():
+                metal = dit.DiT(path, torch.device("mps"), torch.float16)
+                result = metal(latent, 4, 4).cpu()
+                torch.testing.assert_close(result, restored, rtol=.003, atol=.04)
+                print("PASS Kandinsky transformer fixture on Metal")
             with self.assertRaises(ValueError):
                 model(latent[..., :3], 1, 4)
             del state["out_layer.modulation_table"]

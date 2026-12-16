@@ -1,4 +1,4 @@
-/* Xync for Intel Mac. Loaded between the shared queue and the shared image studio. */
+/* Xync for Mac. Loaded between the shared queue and the shared image studio. */
 (() => {
   const get = id => document.getElementById(id);
   const el = UI.el;
@@ -12,7 +12,7 @@
 
   const engineDetail = el("p", {class: "hint", id: "mac-engine-detail", text: "Checking Metal support…"});
   const device = el("section", {class: "card mac-device"},
-    el("div", {class: "mac-model"}, el("strong", {text: "Kandinsky ImageSR 2.0"}), el("span", {text: "BF16"})),
+    el("div", {class: "mac-model"}, el("strong", {text: "Kandinsky ImageSR 2.0"}), el("span", {text: "BF16 weights"})),
     engineDetail);
   get("notes").closest(".card").before(device);
   get("notes").previousElementSibling.firstChild.textContent = "Notes ";
