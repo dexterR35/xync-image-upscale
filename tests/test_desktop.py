@@ -1,14 +1,22 @@
 """Windows workspace integration checks. No GPU or network needed."""
+import asyncio
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 import server
 from workspace import workspace_page
 
 
 class DesktopTests(unittest.IsolatedAsyncioTestCase):
+    def test_browser_and_tunnel_have_no_update_endpoints(self):
+        for instance, tunnel in ((None, None), (None, server.QuickTunnel(False)), ("desktop", server.QuickTunnel(False))):
+            with self.subTest(instance=instance, tunnel=tunnel), patch.object(server, "DESKTOP_INSTANCE", instance):
+                app = server.create_app(tunnel)
+                self.assertFalse(any(route.resource.canonical.startswith("/update/") for route in app.router.routes()))
+
     def test_browser_and_desktop_pages(self):
         for video in (False, True):
             with self.subTest(video=video):
@@ -57,3 +65,119 @@ class DesktopTests(unittest.IsolatedAsyncioTestCase):
             settings = server.job_settings({}, opts)
             self.assertEqual(settings["precision"], "bfloat16")
             self.assertFalse(settings["exact_mode"])
+
+
+class UpdateGateTests(unittest.IsolatedAsyncioTestCase):
+    headers = {"X-Xync-Instance": "local-host"}
+
+    async def asyncSetUp(self):
+        self.enterContext(patch.object(server, "DESKTOP_INSTANCE", self.headers["X-Xync-Instance"]))
+        self.engine = self.enterContext(patch.object(server, "comfy", new_callable=AsyncMock))
+        self.empty = {"queue_running": [], "queue_pending": []}
+        self.engine.return_value = self.empty
+        self.video = server.VideoStudio(server.COMFY, server.INPUT, server.OUTPUT, self.engine, server.cancel_prompt)
+        with patch.object(server, "VideoStudio", return_value=self.video):
+            self.app = server.create_app()
+        self.state = self.app[server.STATE] = {"stop": asyncio.Event()}
+        self.started, self.resume = asyncio.Event(), asyncio.Event()
+
+        async def hold(request):
+            self.started.set()
+            await self.resume.wait()
+            return web.Response()
+
+        class Download(web.Response):
+            async def write_eof(response, data=b""):
+                self.started.set()
+                await self.resume.wait()
+                await super().write_eof(data)
+
+        async def stream(request):
+            return Download(body=b"image")
+
+        self.app.router.add_post("/hold", hold)
+        self.app.router.add_get("/stream", stream)
+        self.client = TestClient(TestServer(self.app))
+        self.addAsyncCleanup(self.client.close)
+        self.addCleanup(self.resume.set)
+        await self.client.start_server()
+        self.enterContext(patch.object(server, "PORT", self.client.port))
+
+    async def prepare(self, busy=False):
+        response = await self.client.post("/update/prepare", headers=self.headers)
+        self.assertEqual(response.status, 409 if busy else 200)
+        self.assertEqual(await response.json(), {"ready": not busy})
+
+    async def test_reservation_rejects_new_work_but_allows_shutdown_and_release(self):
+        response = await self.client.get("/update/status")
+        self.assertEqual(await response.json(), {"busy": False})
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        for headers in ({}, {"X-Xync-Instance": "wrong"}, {**self.headers, "Origin": "https://example.com"}):
+            for path in ("/update/prepare", "/update/release"):
+                self.assertEqual((await self.client.post(path, headers=headers)).status, 403)
+        await self.prepare()
+        await self.prepare(busy=True)
+        for path in ("/jobs", "/upload", "/video/jobs", "/video/upload", "/models/download",
+                     "/video/models/download", "/library/image/export/webp", "/cutout"):
+            self.assertEqual((await self.client.post(path)).status, 409, path)
+        self.assertEqual((await self.client.delete("/library/image")).status, 409)
+        self.assertEqual((await self.client.get("/stream?download=1")).status, 409)
+        self.assertEqual((await self.client.post("/update/release", headers=self.headers)).status, 200)
+        self.resume.set()
+        self.assertEqual((await self.client.post("/hold")).status, 200)
+        await self.prepare()
+        self.assertEqual((await self.client.post("/shutdown")).status, 200)
+        await asyncio.wait_for(self.state["stop"].wait(), 1)
+
+    async def test_all_engine_jobs_and_unknown_engine_state_prevent_update(self):
+        for queue in (None, {}, {**self.empty, "queue_running": [[0, "running"]]},
+                      {**self.empty, "queue_pending": [[1, "pending"]]}):
+            self.engine.return_value = queue
+            await self.prepare(busy=True)
+        self.engine.side_effect = TimeoutError
+        await self.prepare(busy=True)
+        self.state["engine"] = Mock()
+        self.state["engine"].poll.return_value = 1  # Already stopped, no work to interrupt.
+        await self.prepare()
+
+    async def test_model_download_video_and_export_block_updates_even_with_empty_gpu_queue(self):
+        for hub in (self.video.models, server.MODEL_HUB):
+            with patch.object(hub, "thread") as thread:
+                thread.is_alive.return_value = True
+                await self.prepare(busy=True)
+        work = asyncio.create_task(self.resume.wait())
+        self.video.tasks.add(work)
+        await self.prepare(busy=True)
+        self.video.tasks.discard(work)
+        self.app[server.EXPORTS].active = work
+        await self.prepare(busy=True)
+        self.resume.set()
+        await work
+        await self.prepare()
+
+    async def test_upload_and_streaming_download_hold_the_reservation(self):
+        for method, path in (("POST", "/hold"), ("GET", "/stream?download=1")):
+            self.started.clear()
+            self.resume.clear()
+            task = asyncio.create_task(self.client.request(method, path))
+            await asyncio.wait_for(self.started.wait(), 2)
+            await self.prepare(busy=True)
+            self.resume.set()
+            response = await task
+            await response.read()
+        await self.prepare()
+
+    async def test_submission_during_queue_poll_invalidates_even_a_finished_request(self):
+        async def pending_queue(request, path):
+            self.assertEqual(path, "/queue")
+            self.started.set()
+            await self.resume.wait()
+            return self.empty
+
+        self.engine.side_effect = pending_queue
+        poll = asyncio.create_task(self.prepare(busy=True))
+        await asyncio.wait_for(self.started.wait(), 2)
+        await self.client.post("/jobs")  # Completes before the old queue response arrives.
+        self.resume.set()
+        await poll
+        await self.prepare()

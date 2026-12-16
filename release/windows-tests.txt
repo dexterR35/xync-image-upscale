@@ -1,0 +1,6 @@
+aiohttp==3.14.5
+av==19.0.2
+imageio-ffmpeg==0.6.0
+Pillow==13.0.0
+pyvips[binary]==3.2.0
+pyvips-binary==8.18.8

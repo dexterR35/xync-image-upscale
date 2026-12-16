@@ -6,10 +6,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, unused_port
 from PIL import Image
 
 from mac import backend
+from mac.launch import secure
 
 
 OWNER = {"X-Xync-Client": "a" * 32}
@@ -86,6 +87,47 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
                 return job
             await asyncio.sleep(.01)
         self.fail(f"Expected {state}, got {job}")
+
+    async def test_updates_wait_for_queue_and_block_new_work_until_released(self):
+        first = await self.submit()
+        await asyncio.wait_for(self.engine.started.wait(), 2)
+        second = await self.submit()
+        response = await self.client.post("/update/prepare")
+        self.assertEqual(response.status, 409)
+        self.assertEqual(await response.json(), {"ready": False})
+        self.engine.resume.set()
+        item = await self.until(first, "complete")
+        await self.until(second, "complete")
+        response = await self.client.post("/update/prepare")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {"ready": True})
+        self.assertEqual((await self.client.post("/update/prepare")).status, 409)
+        self.assertEqual((await self.client.post("/upload", data=fixture())).status, 409)
+        self.assertEqual((await self.client.post("/jobs", json={}, headers=OWNER)).status, 409)
+        self.assertEqual((await self.client.delete(item["url"])).status, 409)
+        self.assertEqual((await self.client.get(item["url"] + "?download=1")).status, 409)
+        self.assertEqual((await self.queue())[first]["state"], "complete")
+        self.assertEqual((await self.client.post("/update/release")).status, 200)
+        await self.until(await self.submit(), "complete")
+
+    async def test_local_session_authentication_precedes_update_lock(self):
+        await self.client.close()
+        app = backend.create_app(self.root, self.engine)
+        port = unused_port()
+        url = secure(app, port)
+        self.client = TestClient(TestServer(app, port=port))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        self.assertEqual((await self.client.post("/update/prepare")).status, 403)
+        origin, key = url.split("/start/")
+        await self.client.get("/start/" + key, allow_redirects=False)
+        self.assertEqual((await self.client.post("/update/prepare", headers={"Origin": origin})).status, 200)
+        for path in ("/upload", "/update/release"):
+            response = await self.client.post(path, headers={"Origin": "https://example.com"})
+            self.assertEqual(response.status, 403)
+        self.assertEqual((await self.client.post("/upload")).status, 409)
+        self.client.session.cookie_jar.clear()
+        self.assertEqual((await self.client.post("/update/release")).status, 403)
 
     async def test_cancel_pending_and_running_without_duplicate_submission(self):
         first = await self.submit()

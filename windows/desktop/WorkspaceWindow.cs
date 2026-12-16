@@ -10,7 +10,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace Xync
 {
-    internal sealed class WorkspaceWindow : Form
+    internal sealed partial class WorkspaceWindow : Form
     {
         private readonly LocalEngine engine;
         private readonly WebView2 view = new WebView2();
@@ -46,6 +46,8 @@ namespace Xync
             view.DefaultBackgroundColor = BackColor;
             view.Dock = DockStyle.Fill;
             Controls.Add(view);
+            if (!Program.SmokeTest && !File.Exists(Path.Combine(Program.InstallDir, ".xync-portable")))
+                AddUpdateBar();
 
             splash.Dock = DockStyle.Fill;
             splash.ColumnCount = 1;
@@ -105,6 +107,7 @@ namespace Xync
                 loaded = true;
                 splash.Visible = false;
                 view.Focus();
+                if (updateBar != null) CheckUpdates(true);
                 Program.Log("Workspace loaded.");
                 if (Program.SmokeTest)
                 {
@@ -171,7 +174,13 @@ namespace Xync
 
         private void SaveExport(object sender, CoreWebView2DownloadStartingEventArgs e)
         {
-            if (closing || !InWorkspace(e.DownloadOperation.Uri)) { e.Cancel = true; return; }
+            if (closing || updateLocked || !InWorkspace(e.DownloadOperation.Uri)) { e.Cancel = true; return; }
+            var download = e.DownloadOperation;
+            downloads.Add(download);
+            download.StateChanged += delegate
+            {
+                if (download.State != CoreWebView2DownloadState.InProgress) downloads.Remove(download);
+            };
             // WebView2 callbacks must return before we open a modal dialog.
             var pending = e.GetDeferral();
             BeginInvoke(new Action(delegate
@@ -193,11 +202,11 @@ namespace Xync
         {
             if (stopped || e.CloseReason == CloseReason.WindowsShutDown) return;
             e.Cancel = true;
-            if (closing) return;
+            if (closing || updateLocked) return;
             closing = true;
             // Let the first WM_CLOSE unwind, even during early startup.
             await Task.Yield();
-            if (loaded && !Program.SmokeTest)
+            if (loaded && !Program.SmokeTest && !restartingForUpdate)
             {
                 try
                 {

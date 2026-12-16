@@ -3,6 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "$(uname -sm)" == "Darwin x86_64" ]]
 export MACOSX_DEPLOYMENT_TARGET=13.0
+version="${XYNC_VERSION:-1.0.2}"
+python - "$version" <<'PY'
+import re, sys
+v = sys.argv[1]
+if not re.fullmatch(r'(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}', v) or max(map(int, v.split('.'))) > 65534:
+    raise SystemExit("Expected XYNC_VERSION like 1.0.2")
+PY
 # Xcode 16 includes an offline Metal compiler on the Intel runner.
 if [[ -d /Applications/Xcode_16.4.app ]]; then
     export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
@@ -15,10 +22,13 @@ app="$work/volume/Xync Upscale.app"
 resources="$app/Contents/Resources"
 mkdir -p "$resources" "$app/Contents/MacOS" "$work/apple" dist/mac
 cp mac/Info.plist "$app/Contents/"
+plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"
+cp release/update-key.der "$resources/update-key.der"
 plutil -lint "$app/Contents/Info.plist"
 python mac/icon.py "$resources/Xync.icns"
 echo "::group::Build the Intel host and native Metal engine"
-xcrun swiftc -parse-as-library -swift-version 5 -O -target x86_64-apple-macos13.0 -framework Cocoa -framework WebKit mac/Host.swift -o "$app/Contents/MacOS/Xync"
+xcrun swiftc -parse-as-library -swift-version 5 -O -target x86_64-apple-macos13.0 -framework Cocoa -framework WebKit -framework Security mac/Updater.swift mac/Host.swift -o "$app/Contents/MacOS/Xync"
 xcrun clang++ -O3 -std=c++17 -fobjc-arc -arch x86_64 -mmacosx-version-min=13.0 -framework Foundation -framework Metal mac/MetalEngine.mm -o "$work/apple/XyncMetal"
 xcrun -sdk macosx metal -std=macos-metal2.4 -mmacosx-version-min=13.0 -c mac/Convolve.metal -o "$work/conv.air"
 xcrun -sdk macosx metallib "$work/conv.air" -o "$work/apple/Xync.metallib"
@@ -47,6 +57,7 @@ python -m PyInstaller --clean --noconfirm --onedir --name XyncEngine \
 engine="$resources/Engine"
 mv "$work/python/XyncEngine" "$engine"
 cp "$work/apple/"* "$engine/"
+shasum -a 256 "$engine/general.bin" | cut -d' ' -f1 > "$engine/general.bin.sha256"
 python mac/notices.py "$resources/Notices.txt"
 codesign --force --sign - --timestamp=none "$engine/XyncMetal"
 codesign --force --sign - --timestamp=none "$engine/XyncEngine"
@@ -58,9 +69,22 @@ done
 "$engine/XyncEngine" --check-reference
 echo "::endgroup::"
 
+echo "::group::Build and test Mac update without model weights"
+mkdir -p "$work/update" "$work/current"
+ditto "$app" "$work/current/Xync Upscale.app"
+ditto "$app" "$work/update/Xync Upscale.app"
+unlink "$work/update/Xync Upscale.app/Contents/Resources/Engine/general.bin"
+zip="$PWD/dist/mac/Xync-Upscale-Mac-Intel-update.zip"
+ditto -c -k --norsrc --keepParent "$work/update/Xync Upscale.app" "$zip"
+xcrun swiftc -parse-as-library -swift-version 5 -O -target x86_64-apple-macos13.0 -framework Security mac/Updater.swift mac/UpdateTests.swift -o "$work/check-update"
+"$work/check-update" "$zip" "$work/current/Xync Upscale.app" "$version"
+"$work/current/Xync Upscale.app/Contents/Resources/Engine/XyncEngine" --check-reference
+(cd dist/mac && shasum -a 256 "$(basename "$zip")" > "$(basename "$zip").sha256")
+echo "::endgroup::"
+
 ln -s /Applications "$work/volume/Applications"
-cp mac/Install.txt "$work/volume/Read Me.txt"
-dmg="$PWD/dist/mac/Xync-Upscale-Mac-1.0.1-beta.1-Intel.dmg"
+sed "s/@VERSION@/$version/g" mac/Install.txt > "$work/volume/Read Me.txt"
+dmg="$PWD/dist/mac/Xync-Upscale-Mac-$version-Intel.dmg"
 hdiutil create -quiet -ov -format UDZO -fs HFS+ -volname 'Xync Upscale Beta' -srcfolder "$work/volume" "$dmg"
 hdiutil verify "$dmg"
 mkdir -p "$work/mount"

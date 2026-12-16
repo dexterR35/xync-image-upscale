@@ -126,6 +126,26 @@ namespace Xync
             public string Message { get; set; }
         }
 
+        public async Task<bool> UpdateState(string action, CancellationToken token)
+        {
+            if (!verified || Exited) return false;
+            using (var request = new HttpRequestMessage(action == "status" ? HttpMethod.Get : HttpMethod.Post,
+                                                       "update/" + action))
+            {
+                request.Headers.Add("X-Xync-Instance", instance);
+                using (var response = await http.SendAsync(request, token))
+                {
+                    if (response.StatusCode == HttpStatusCode.Conflict) return false;
+                    response.EnsureSuccessStatusCode();
+                    var fields = new JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string, bool>>(
+                        await response.Content.ReadAsStringAsync());
+                    bool value;
+                    string key = action == "status" ? "busy" : action == "prepare" ? "ready" : "released";
+                    return fields != null && fields.TryGetValue(key, out value) && value == (action != "status");
+                }
+            }
+        }
+
         public async Task Stop()
         {
             if (!verified || Exited) return;

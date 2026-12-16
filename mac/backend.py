@@ -120,6 +120,8 @@ class Studio:
         self.jobs = {}
         self.worker = None
         self.closing = False
+        self.updating = False
+        self.active_requests = set()
         self.decode = asyncio.Semaphore(2)
         self.session_sources = set()
 
@@ -147,6 +149,30 @@ class Studio:
         if SOURCE.fullmatch(name) and not self.db.execute(
                 "SELECT 1 FROM history WHERE source = ? LIMIT 1", (name,)).fetchone():
             (self.inputs / name).unlink(missing_ok=True)
+
+    @web.middleware
+    async def track(self, request, handler):
+        writing = request.method not in ("GET", "HEAD") or "download" in request.query
+        if writing and request.path not in ("/update/prepare", "/update/release"):
+            if self.updating:
+                raise web.HTTPConflict(text="Xync is preparing an update. Try again after it restarts.")
+            # Include aiohttp's response streaming, not just the handler.
+            task = asyncio.current_task()
+            self.active_requests.add(task)
+            task.add_done_callback(self.active_requests.discard)
+        return await handler(request)
+
+    async def prepare_update(self, request):
+        # Checking and reserving must happen in one event-loop turn.
+        if (self.updating or self.closing or self.active_requests or self.worker is not None
+                or any(job.active for job in self.jobs.values())):
+            return web.json_response({"ready": False}, status=409)
+        self.updating = True
+        return web.json_response({"ready": True})
+
+    async def release_update(self, request):
+        self.updating = False
+        return web.json_response({"released": True})
 
     async def status(self, request):
         return web.json_response({"ready": self.engine.ready, "message": self.engine.message, "int8": False})
@@ -372,12 +398,13 @@ async def asset(request):
 
 
 def create_app(root: Path, engine) -> web.Application:
-    app = web.Application(client_max_size=MAX_UPLOAD)
     studio = Studio(root, engine)
+    app = web.Application(client_max_size=MAX_UPLOAD, middlewares=[studio.track])
     app.cleanup_ctx.append(studio.lifetime)
     app.add_routes([
         web.get("/", index), web.get("/assets/{name}", asset),
         web.get("/status", studio.status), web.post("/upload", studio.upload),
+        web.post("/update/prepare", studio.prepare_update), web.post("/update/release", studio.release_update),
         web.post("/jobs", studio.submit), web.get("/jobs/{id}", studio.inspect_job),
         web.post("/jobs/{id}/cancel", studio.cancel), web.get("/queue", studio.queue),
         web.get("/queue/{id}/{kind:source|thumbnail}", studio.queue_source), web.delete("/queue/{id}", studio.dismiss),

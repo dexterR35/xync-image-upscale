@@ -16,11 +16,11 @@ namespace Xync
     internal sealed class Install
     {
         internal const string Name = "Xync Upscale";
-        internal const string Key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\XyncUpscale";
+        internal const string Key = UpdateProof.InstallKey;
         const string Marker = ".xync-desktop";
         const string PortableMarker = ".xync-portable";
         internal bool Portable, PreferCuda12;
-        const string ProductId = "Xync-Upscale-9d173269-fd89-4efb-abe5-75f543990cc8";
+        const string ProductId = UpdateProof.ProductId;
         internal static readonly string Existing = Registry.GetValue(@"HKEY_CURRENT_USER\" + Key, "InstallLocation", null) as string;
         internal string Root = Existing ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Name);
         internal string SourceComfy, SourceRuntime;

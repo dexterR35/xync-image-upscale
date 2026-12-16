@@ -3,9 +3,10 @@ import UniformTypeIdentifiers
 @preconcurrency import WebKit
 
 private let smokeTest = CommandLine.arguments.contains("--smoke-test")
+private let afterUpdate = CommandLine.arguments.contains("--updated")
 
 @MainActor
-private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     private let files = FileManager.default
     private let dataDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Xync Upscale for Mac", isDirectory: true)
@@ -20,6 +21,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
     private var failed = false
     private var quitting = false
     private var exitCode: Int32 = 1
+    private var checking = false
+    private var manualCheck = false
+    private var updating = false
+    private var updatesItem: NSMenuItem!
+    private var previousApp: StagedApp?
+    private var awaitingConfirmation = afterUpdate
 
     private struct Transfer {
         let handle: WKDownload
@@ -54,6 +61,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
         }
         let app = submenu("Xync Upscale")
         app.addItem(withTitle: "About Xync Upscale", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        updatesItem = app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updatesItem.target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Xync Upscale", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit Xync Upscale", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -91,11 +100,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
     }
 
     @objc private func reload() {
-        if loaded { web.reload() }
+        if loaded && !updating { web.reload() }
     }
 
     @objc private func savePNG() {
-        guard loaded else { NSSound.beep(); return }
+        guard loaded && !updating else { NSSound.beep(); return }
         web.evaluateJavaScript("""
         (() => {
           const link = document.querySelector('#download[href]');
@@ -115,6 +124,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "Xync Upscale"
+        window.delegate = self
         window.contentMinSize = NSSize(width: 940, height: 630)
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = NSColor(calibratedWhite: 0.045, alpha: 1)
@@ -160,7 +170,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
             stack.centerYAnchor.constraint(equalTo: splash.centerYAnchor)
         ])
         container.addSubview(splash)
-        if !smokeTest {
+        if !smokeTest && !afterUpdate {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -229,7 +239,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard local(action.request.url) else { decisionHandler(.cancel); return }
         if action.shouldPerformDownload {
-            decisionHandler(action.request.url?.path.hasPrefix("/library/") == true ? .download : .cancel)
+            decisionHandler(!updating && action.request.url?.path.hasPrefix("/library/") == true ? .download : .cancel)
         } else {
             decisionHandler(action.targetFrame?.isMainFrame == true ? .allow : .cancel)
         }
@@ -269,14 +279,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
                 self.fail("Workspace check failed. \(error?.localizedDescription ?? String(describing: result))")
                 return
             }
+            let initial = !self.loaded
             self.loaded = true
             self.window.contentView?.subviews.filter { $0 !== webView }.forEach { $0.removeFromSuperview() }
             self.window.makeFirstResponder(webView)
-            if smokeTest {
+            if initial && afterUpdate {
+                self.confirmReplacement()
+            } else if smokeTest {
                 print("PASS Xync WebKit workspace and image queue loaded")
                 fflush(stdout)
                 self.exitCode = 0
                 NSApp.terminate(self)
+            } else if initial {
+                self.startCheck()
             }
         }
     }
@@ -303,7 +318,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
-        guard frame.isMainFrame, local(webView.url) else { completionHandler(nil); return }
+        guard frame.isMainFrame, !updating, local(webView.url) else { completionHandler(nil); return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -326,7 +341,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
-        guard local(response.url), response.url?.path.hasPrefix("/library/") == true,
+        guard !updating, local(response.url), response.url?.path.hasPrefix("/library/") == true,
               (response as? HTTPURLResponse)?.statusCode == 200 else {
             completionHandler(nil)
             showSaveError("The PNG could not be opened. Check the saved result in History.")
@@ -373,7 +388,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
     private func fail(_ message: String) {
         guard !failed, !quitting else { return }
         failed = true
-        if smokeTest {
+        if smokeTest || awaitingConfirmation {
             FileHandle.standardError.write(Data("FAIL \(message)\n".utf8))
         } else {
             let alert = NSAlert()
@@ -387,8 +402,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { !updating }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if updating { return .terminateCancel }
         if quitting { return .terminateLater }
         quitting = true
         try? serverInput?.close()
@@ -400,8 +417,152 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        previousApp?.discard()
         for file in transfers.values { try? files.removeItem(at: file.staging) }
         if smokeTest { exit(exitCode) }
+    }
+}
+
+extension AppDelegate {
+    @objc fileprivate func checkForUpdates() {
+        guard loaded && !updating else { NSSound.beep(); return }
+        manualCheck = true
+        if !checking { startCheck() }
+    }
+
+    fileprivate func startCheck() {
+        checking = true
+        updatesItem.title = "Checking for Updates…"
+        Task {
+            defer {
+                checking = false
+                manualCheck = false
+                updatesItem.title = "Check for Updates…"
+            }
+            do {
+                let available = try await MacUpdate.check()
+                guard !quitting && !failed else { return }
+                window.subtitle = available.map { "Version \($0.version) available · Check for Updates…" } ?? ""
+                guard manualCheck else { return }
+                guard let update = available else {
+                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+                    notify("Xync is up to date", "Version \(version) is installed.")
+                    return
+                }
+                let alert = NSAlert()
+                alert.messageText = "Xync \(update.version) is available"
+                let size = ByteCountFormatter.string(fromByteCount: Int64(update.size), countStyle: .file)
+                alert.informativeText = "Download \(size) and restart Xync? Your model and History stay on this Mac. Finish any jobs and save unsaved selections first."
+                alert.addButton(withTitle: "Update Now")
+                alert.addButton(withTitle: "Later")
+                if alert.runModal() == .alertFirstButtonReturn { await install(update) }
+            } catch {
+                if manualCheck { notify("Could not check for updates", error.localizedDescription) }
+            }
+        }
+    }
+
+    private func notify(_ title: String, _ detail: String) {
+        guard !quitting else { return }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.runModal()
+    }
+
+    private func updateLock(_ method: String) async throws -> Bool {
+        guard local(web.url), !web.isLoading else { return false }
+        let result = try await web.callAsyncJavaScript("""
+            const response = await fetch('/update/' + operation, {
+                method: 'POST', signal: AbortSignal.timeout(6000)
+            });
+            if (!response.ok) return false;
+            const state = await response.json();
+            return operation === 'prepare' ? state.ready === true : state.released === true;
+            """, arguments: ["operation": method], in: nil, in: .page)
+        return (result as? Bool) == true
+    }
+
+    private func install(_ update: MacUpdate) async {
+        guard transfers.isEmpty, window.attachedSheet == nil, !web.isLoading else {
+            notify("Xync is busy", "Finish the current operation before updating.")
+            return
+        }
+        updating = true
+        let oldTitle = window.subtitle
+        window.subtitle = "Downloading and verifying the Mac update…"
+        updatesItem.title = "Updating Xync…"
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 410, height: 97),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        let title = NSTextField(labelWithString: "Downloading and verifying the Mac update…")
+        title.frame = NSRect(x: 24, y: 55, width: 366, height: 18)
+        let bar = NSProgressIndicator(frame: NSRect(x: 24, y: 20, width: 362, height: 18))
+        bar.isIndeterminate = true
+        panel.contentView?.addSubview(title)
+        panel.contentView?.addSubview(bar)
+        window.beginSheet(panel, completionHandler: nil)
+        bar.startAnimation(self)
+        var stage: StagedApp?
+        var attemptedLock = false
+        do {
+            let prepared = try await update.downloadAndStage()
+            stage = prepared
+            title.stringValue = "Checking the queue…"
+            attemptedLock = true
+            guard try await updateLock("prepare"), transfers.isEmpty, !failed else {
+                throw UpdateFailure("Wait for the queue, uploads and exports to finish, then choose Check for Updates again.")
+            }
+            title.stringValue = "Installing and checking the new version…"
+            stage = nil  // install() handles rollback, including a failed swap.
+            try await Task.detached {
+                try prepared.install { try StagedApp.launchAndConfirm($0) }
+            }.value
+            previousApp = prepared
+            updating = false
+            window.endSheet(panel)
+            NSApp.terminate(self)
+        } catch {
+            stage?.discard()
+            var message = error.localizedDescription
+            if attemptedLock {
+                let unlocked = try? await updateLock("release")
+                if unlocked != true { message += " Reopen Xync to resume submissions." }
+            }
+            updating = false
+            window.endSheet(panel)
+            window.subtitle = oldTitle
+            notify("Xync could not update", message)
+            if failed { NSApp.terminate(self) }
+        }
+    }
+
+    fileprivate func confirmReplacement() {
+        Task {
+            do {
+                let ok = try await web.callAsyncJavaScript("""
+                    const r = await fetch('/queue', {headers: UI.imageQueue.headers, signal: AbortSignal.timeout(10000)});
+                    return r.ok && Array.isArray((await r.json()).jobs);
+                    """, arguments: [:], in: nil, in: .page)
+                guard (ok as? Bool) == true else { throw UpdateFailure("The queue did not load.") }
+                if smokeTest {
+                    guard try await updateLock("prepare"), try await updateLock("release") else {
+                        throw UpdateFailure("The queue did not honor the update lock.")
+                    }
+                }
+                awaitingConfirmation = false
+                print("XYNC_READY")
+                fflush(stdout)
+                if smokeTest {
+                    exitCode = 0
+                    NSApp.terminate(self)
+                } else {
+                    window.makeKeyAndOrderFront(nil)
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            } catch {
+                fail(error.localizedDescription)
+            }
+        }
     }
 }
 

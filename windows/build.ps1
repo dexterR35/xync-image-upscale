@@ -1,6 +1,6 @@
 # Build a per-user Windows x64 bootstrapper. All generated files stay in .install/build and dist.
 [CmdletBinding()]
-param([switch]$Test)
+param([switch]$Test, [switch]$PackageOnly, [string]$ReleaseVersion = $env:XYNC_VERSION)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $build = Join-Path $root '.install\build'
@@ -14,17 +14,31 @@ function Build-Executable($file, $sources, $flags) {
     if ($LASTEXITCODE) { throw "Compilation failed for $file" }
 }
 
-# Check the build PC before downloading the SDK or producing a release.
+# A hosted builder has no GPU. PackageOnly affects this build step only, never
+# the installed preflight or the CUDA probe in the desktop app.
+if (!$ReleaseVersion) { $ReleaseVersion = '1.0.2' }
+if ($ReleaseVersion -cnotmatch '\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z' -or
+    ($ReleaseVersion.Split('.') | Where-Object { [int]$_ -gt 65534 })) { throw 'Expected a three-part release version.' }
+$template = Get-Content -LiteralPath "$PSScriptRoot\shared\Version.cs" -Raw
+$versionFile = Join-Path $build 'Version.cs'
+$template -replace '\d+\.\d+\.\d+\.0"', ($ReleaseVersion + '.0"') | Set-Content -LiteralPath $versionFile -Encoding UTF8
+$publicKey = Join-Path $root 'release\update-key.xml'
+if (-not (Test-Path -LiteralPath $publicKey)) { throw 'Missing update verification key.' }
+$keyFlag = "/resource:$publicKey,update-key.xml"
 $hardware = Join-Path $PSScriptRoot 'shared\Hardware.cs'
 $probe = Join-Path $build 'HardwareCheck.exe'
 Build-Executable $probe @($hardware, "$PSScriptRoot\Probe.cs") @()
-& $probe
-if ($LASTEXITCODE) { throw 'CUDA preflight failed. Build stopped.' }
+if (!$PackageOnly) {
+    & $probe
+    if ($LASTEXITCODE) { throw 'CUDA preflight failed. Build stopped.' }
+}
 if ($Test) {
     $tests = @(Get-ChildItem "$PSScriptRoot\tests\Hardware*.cs" -File | ForEach-Object FullName)
     if (-not $tests.Count) { throw 'Missing hardware tests' }
     Build-Executable "$build\HardwareTests.exe" (@($hardware) + $tests) @()
-    foreach ($mode in '--live', '--hidden') {
+    $modes = @('--hidden')
+    if (!$PackageOnly) { $modes += '--live' }
+    foreach ($mode in $modes) {
         & "$build\HardwareTests.exe" $mode
         if ($LASTEXITCODE) { throw "Hardware gate tests failed ($mode)." }
     }
@@ -42,12 +56,19 @@ if (-not (Test-Path $sdkZip) -or (Get-FileHash $sdkZip).Hash -ne $sdkHash) {
 
 $sdk = "$build\webview2"
 Expand-Archive -LiteralPath $sdkZip -DestinationPath $sdk -Force
-$common = @(Get-ChildItem "$PSScriptRoot\shared\*.cs" -File | ForEach-Object FullName)
+$common = @(Get-ChildItem "$PSScriptRoot\shared\*.cs" -File | Where-Object Name -ne 'Version.cs' | ForEach-Object FullName) + @($versionFile)
+if ($Test) {
+    $updateSources = $common + @("$PSScriptRoot\desktop\UpdateService.cs","$PSScriptRoot\setup\AppUpdate.cs","$PSScriptRoot\tests\UpdateTests.cs")
+    Build-Executable "$build\UpdateTests.exe" $updateSources @('/r:System.Net.Http.dll','/r:System.Web.Extensions.dll',
+        '/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll',$keyFlag)
+    & "$build\UpdateTests.exe"
+    if ($LASTEXITCODE) { throw 'Update tests failed.' }
+}
 $icon = "$build\Xync.ico"
 Build-Executable "$build\IconBuilder.exe" @("$PSScriptRoot\Icon.cs") @('/r:System.Drawing.dll')
 & "$build\IconBuilder.exe" $icon
 if ($LASTEXITCODE) { throw 'Icon generation failed.' }
-$flags = @('/target:winexe', "/win32icon:$icon", "/win32manifest:$PSScriptRoot\app.manifest",
+$flags = @('/target:winexe', $keyFlag, "/win32icon:$icon", "/win32manifest:$PSScriptRoot\app.manifest",
            '/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll')
 $webview = @("$sdk\lib\net462\Microsoft.Web.WebView2.Core.dll", "$sdk\lib\net462\Microsoft.Web.WebView2.WinForms.dll")
 $desktop = @(Get-ChildItem "$PSScriptRoot\desktop\*.cs" -File | ForEach-Object FullName)
@@ -88,6 +109,11 @@ $setup = @(Get-ChildItem "$PSScriptRoot\setup\*.cs" -File | ForEach-Object FullN
 $installer = "$dist\Xync-Upscale-Setup-x64.exe"
 Build-Executable $installer ($common + $setup + "$PSScriptRoot\desktop\ChildJob.cs") ($flags + @(
     '/define:SETUP', '/r:Microsoft.CSharp.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', "/resource:$payload,payload"))
+foreach ($binary in $installer,$hostExe) {
+    if ([Reflection.AssemblyName]::GetAssemblyName($binary).Version.ToString(3) -ne $ReleaseVersion) {
+        throw "Version mismatch in $binary"
+    }
+}
 $hash = (Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant()
 "$hash  $(Split-Path $installer -Leaf)" | Set-Content -LiteralPath "$installer.sha256" -Encoding ASCII
 Write-Host "Built $installer ($hash)"

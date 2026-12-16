@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -112,7 +113,7 @@ async def secure_response(request, response):
         response.headers["X-Xync-Instance"] = DESKTOP_INSTANCE
         response.headers["Cache-Control"] = "no-store"
     tunnel = request.app.get(TUNNEL)
-    if request.path == "/queue" or request.path.startswith(("/queue/", "/jobs/")):
+    if request.path == "/queue" or request.path.startswith(("/queue/", "/jobs/", "/update/")):
         response.headers["Cache-Control"] = "private, no-store"
     elif tunnel and tunnel.receives(request):
         response.headers["Cache-Control"] = "no-store"
@@ -1223,6 +1224,70 @@ async def cutout(request):
     return web.json_response({"id": result["prompt_id"], "item": item})
 
 
+class UpdateGate:
+    """Reserve an idle desktop session before the native host exits for an update."""
+
+    def __init__(self, video):
+        self.video = video
+        self.active = set()
+        self.generation = 0
+        self.reserved = False
+
+    @web.middleware
+    async def track(self, request, handler):
+        writing = request.method not in ("GET", "HEAD") or "download" in request.query
+        if writing and request.path not in ("/shutdown", "/update/prepare", "/update/release"):
+            if self.reserved:
+                raise web.HTTPConflict(text="Xync is preparing an update. Try again after it restarts.")
+            # aiohttp sends FileResponse data after the handler returns. Keep
+            # downloads active until the entire request task is finished.
+            task = asyncio.current_task()
+            self.active.add(task)
+            task.add_done_callback(self.active.discard)
+            self.generation += 1
+        return await handler(request)
+
+    async def busy(self, request):
+        export = request.app[EXPORTS].active
+        if (self.reserved or self.active or self.video.tasks or self.video.export_processes
+                or (export and not export.done())
+                or any(hub.thread and hub.thread.is_alive() for hub in (MODEL_HUB, self.video.models))):
+            return True
+        # A terminated private engine has no running work. If it is still
+        # starting or times out, fail closed and let the user retry.
+        engine = request.app[STATE].get("engine")
+        if engine is not None and engine.poll() is not None:
+            return False
+        generation = self.generation
+        try:
+            queue = await asyncio.wait_for(comfy(request, "/queue"), timeout=2)
+        except (ClientError, TimeoutError, ValueError, web.HTTPException):
+            return True
+        # The raw queue includes cutouts, untracked prompts and all tabs.
+        # Any submission since we asked for it invalidates this snapshot,
+        # even if its HTTP response has already finished.
+        return (generation != self.generation or self.reserved or not isinstance(queue, dict)
+                or queue.get("queue_running") != [] or queue.get("queue_pending") != [])
+
+    async def status(self, request):
+        return web.json_response({"busy": await self.busy(request)})
+
+    async def reserve(self, request):
+        token = request.headers.get("X-Xync-Instance", "")
+        if (request.remote not in ("127.0.0.1", "::1") or not DESKTOP_INSTANCE
+                or not secrets.compare_digest(token.encode(), DESKTOP_INSTANCE.encode())):
+            raise web.HTTPForbidden()
+        if request.path == "/update/release":
+            self.generation += 1  # Invalidate any concurrently polling prepare call.
+            self.reserved = False
+            return web.json_response({"released": True})
+        if await self.busy(request):
+            return web.json_response({"ready": False}, status=409)
+        # No await between confirming idle and blocking new work.
+        self.reserved = True
+        return web.json_response({"ready": True})
+
+
 async def shutdown(request):
     # Only this PC may stop the server, even once it is shared on the network.
     if request.remote not in ("127.0.0.1", "::1"):
@@ -1286,7 +1351,14 @@ def create_app(tunnel=None):
                     web.get("/analytics", analytics),
                     web.get("/models", models_status), web.post("/models/download", models_download),
                     web.static("/assets", ROOT / "web")])
-    VideoStudio(COMFY / "ComfyUI" / "models", INPUT, OUTPUT, comfy, cancel_prompt).register(app)
+    video = VideoStudio(COMFY / "ComfyUI" / "models", INPUT, OUTPUT, comfy, cancel_prompt)
+    video.register(app)
+    if DESKTOP_INSTANCE and tunnel is None:
+        gate = UpdateGate(video)
+        app.middlewares.append(gate.track)
+        app.add_routes([web.get("/update/status", gate.status),
+                        web.post("/update/prepare", gate.reserve),
+                        web.post("/update/release", gate.reserve)])
     if tunnel:
         app[TUNNEL] = tunnel
         app.router.add_get("/quick-tunnel", tunnel.details)

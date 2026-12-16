@@ -43,7 +43,7 @@ def secure(app, port):
             "Referrer-Policy": "no-referrer",
         })
 
-    app.middlewares.append(authorize)
+    app.middlewares.insert(0, authorize)
     app.on_response_prepare.append(protect)
     return origin + "/start/" + bootstrap
 

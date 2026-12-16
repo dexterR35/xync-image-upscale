@@ -1,0 +1,157 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace Xync
+{
+    internal static class UpdateTests
+    {
+        static void Expect(bool ok, string description)
+        {
+            if (!ok) throw new Exception("FAIL " + description);
+            Console.WriteLine("PASS " + description);
+        }
+
+        static object Release(string tag, bool draft = false, bool beta = false, bool signed = true)
+        {
+            return new
+            {
+                tag_name = tag, draft = draft, prerelease = beta,
+                assets = new[] {
+                    new { name = UpdateProof.Installer, state = "uploaded", size = 123456 },
+                    new { name = signed ? UpdateProof.Installer + ".sig" : "missing", state = "uploaded", size = 384 }
+                }
+            };
+        }
+
+        static void FeedTests()
+        {
+            var json = new JavaScriptSerializer();
+            string releases = json.Serialize(new[] {
+                Release("v1.9.9"), Release("mac-v9.0.0"), Release("v1.10.2"),
+                Release("v1.10.1"), Release("v3.0.0", draft:true), Release("v4.0.0", beta:true),
+                Release("v2.0.0", signed:false), Release("v2.0.0-beta.1")
+            });
+            var current = new Version(1,10,2);
+            Expect(UpdateService.Find(releases, new Version(1,9,9)) == current, "highest numeric stable Windows version with both assets");
+            Expect(UpdateService.Find(releases, current) == null, "skip current and older versions");
+            Expect(UpdateService.Find(releases, new Version(6,0,0)) == null, "never downgrade");
+            foreach (string invalid in new[] { "v1.01.0", "v65535.0.0", "1.2.3", "v1.2.3.4", "v1.2.3\n", "v1.0.0/foo", "v0.0.-1" })
+                Expect(UpdateProof.ParseTag(invalid) == null, "reject malformed version " + invalid.Trim());
+        }
+
+        static void CryptoTests()
+        {
+            using (var actual = UpdateProof.PublicKey())
+                Expect(actual.KeySize == 3072, "pinned public key");
+            var ephemeral = new CspParameters(24) { Flags = CspProviderFlags.CreateEphemeralKey };
+            using (var privateKey = new RSACryptoServiceProvider(3072, ephemeral))
+            {
+                var version = new Version(1,10,1);
+                var input = Encoding.UTF8.GetBytes("abc");
+                var statement = UpdateProof.Statement(version, input);
+                Expect(Encoding.UTF8.GetString(statement) ==
+                    "Xync-Update-v1\nwindows-x64\n1.10.1\nXync-Upscale-Setup-x64.exe\n3\n" +
+                    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n", "canonical signature payload");
+                var signature = privateKey.SignData(statement, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                using (var verifier = RSA.Create())
+                {
+                    verifier.FromXmlString(privateKey.ToXmlString(false));
+                    UpdateProof.Verify(version, input, signature, verifier);
+                    Expect(true, "valid signed update");
+                    Reject(() => UpdateProof.Verify(new Version(1,10,2), input, signature, verifier), "version substitution");
+                    using (var actual = UpdateProof.PublicKey())
+                        Reject(() => UpdateProof.Verify(version, input, signature, actual), "untrusted signer");
+                    input[0]++;
+                    Reject(() => UpdateProof.Verify(version, input, signature, verifier), "modified executable");
+                    input[0]--;
+                    signature[0]++;
+                    Reject(() => UpdateProof.Verify(version, input, signature, verifier), "modified signature");
+                }
+            }
+        }
+
+        static void Reject(Action operation, string description)
+        {
+            try { operation(); }
+            catch (InvalidDataException) { Expect(true, "reject " + description); return; }
+            throw new Exception("Expected rejection: " + description);
+        }
+
+        static void Replace(string root, string staging, Action commit, params string[] paths)
+        {
+            using (var data = new MemoryStream())
+            {
+                using (var output = new ZipArchive(data, ZipArchiveMode.Create, true))
+                    foreach (string name in paths)
+                        using (var writer = new StreamWriter(output.CreateEntry(name).Open())) writer.Write("new");
+                using (var zip = new ZipArchive(data, ZipArchiveMode.Read)) AppUpdate.Apply(root, staging, zip, commit);
+            }
+        }
+
+        static void InstallTests()
+        {
+            string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fixture-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                string app = Path.Combine(root, "app");
+                string staging = UpdateProof.StagingRoot(root);
+                string[] preserved = { "app/input/photo.png", "app/output/result.png", "profile/Preferences",
+                    "app/.runtime/models/photo.onnx", "ComfyUI_windows_portable/ComfyUI/models/model.safetensors",
+                    "ComfyUI_windows_portable/python_embeded/python.exe" };
+                foreach (string file in preserved.Concat(new[] { "app/Xync Upscale.exe", "app/server.py", "package.txt" }))
+                {
+                    string path = Path.Combine(root, file);
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    File.WriteAllText(path, "old");
+                }
+                string[] names = { "Xync Upscale.exe", "server.py", "web/queue.js" };
+                try
+                {
+                    Replace(root, staging, () => { throw new IOException("Registration failed"); }, names);
+                    throw new Exception("Did not report transaction error");
+                }
+                catch (IOException) { }
+                Expect(File.ReadAllText(Path.Combine(root, "package.txt")) == "old" &&
+                       File.ReadAllText(Path.Combine(app, "Xync Upscale.exe")) == "old" &&
+                       File.ReadAllText(Path.Combine(app, "server.py")) == "old" &&
+                       !File.Exists(Path.Combine(app, "web/queue.js")), "full rollback after a registration error");
+                foreach (var path in new[] { "../unrelated", "web/../../outside", "input/photo.png", "output/result.png", ".runtime/models/photo.onnx" })
+                {
+                    try { Replace(root, staging, delegate { }, path); throw new Exception("Unexpected package path accepted"); }
+                    catch (IOException) { }
+                }
+                Replace(root, staging, delegate { }, names);
+                Expect(names.All(path => File.ReadAllText(Path.Combine(app, path)) == "new"), "app-only install");
+                Expect(preserved.All(path => File.ReadAllText(Path.Combine(root, path)) == "old"), "models, runtime, media and preferences preserved");
+                Expect(!Directory.EnumerateFileSystemEntries(staging).Any(), "transaction cleanup");
+            }
+            finally
+            {
+                // Only the fresh, uniquely named test fixture next to this test executable.
+                if (new DirectoryInfo(root).Parent.FullName.TrimEnd('\\') == AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\') &&
+                    Path.GetFileName(root).StartsWith("fixture-")) Directory.Delete(root, true);
+            }
+        }
+
+        public static void Main(string[] args)
+        {
+            if (args.Length == 4 && args[0] == "--verify")
+            {
+                var version = UpdateProof.ParseTag("v" + args[1]);
+                if (version == null) throw new ArgumentException("Expected version X.Y.Z");
+                using (UpdateProof.OpenVerified(args[2], args[3], version)) Expect(true, "release signature and version");
+                return;
+            }
+            if (args.Length != 0) throw new ArgumentException("Unknown test option");
+            FeedTests();
+            CryptoTests();
+            InstallTests();
+        }
+    }
+}

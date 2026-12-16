@@ -12,12 +12,13 @@ namespace Xync
         static int Main(string[] args)
         {
             bool quiet = Array.IndexOf(args, "--quiet") >= 0;
+            bool updating = args.Length == 1 && args[0].StartsWith("--app-update=", StringComparison.Ordinal);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try
             {
                 var job = new Install();
-                foreach (string arg in args)
+                if (!updating) foreach (string arg in args)
                 {
                     if (arg == "--video") job.Video = true;
                     else if (arg == "--cuda12") job.PreferCuda12 = true;
@@ -38,7 +39,12 @@ namespace Xync
                 using (var guard = new Mutex(true, InstallScope.For(job.Root, job.Portable) + "Install", out first))
                 {
                     if (!first) throw new InvalidOperationException("Xync setup is already running.");
-                    if (quiet)
+                    if (updating)
+                    {
+                        AppUpdate.Run(Install.Existing, Int32.Parse(args[0].Substring("--app-update=".Length)));
+                        launch = true;
+                    }
+                    else if (quiet)
                     {
                         job.Pc = Hardware.Check();
                         if (!job.Pc.Compatible) { Console.Error.WriteLine(job.Pc.Error); return 2; }

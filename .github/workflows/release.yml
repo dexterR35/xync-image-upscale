@@ -1,0 +1,133 @@
+name: Build, test and release Xync
+on:
+  push:
+    branches: [main, codex/release-automation, codex/mac-metal-beta]
+    tags: ['v*', 'win-v*', 'mac-v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xync-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      windows: ${{ steps.plan.outputs.windows }}
+      mac: ${{ steps.plan.outputs.mac }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: node --test release/publish.test.mjs
+      - id: plan
+        run: node release/plan.mjs
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.windows == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    env:
+      XYNC_VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Test Windows server, job queue and update interlock
+        shell: pwsh
+        run: |
+          python -m pip install -r release/windows-tests.txt
+          if ($LASTEXITCODE) { exit 1 }
+          $tool = python -c "import imageio_ffmpeg as f; print(f.get_ffmpeg_exe())"
+          Copy-Item -LiteralPath $tool -Destination "$env:RUNNER_TEMP\ffmpeg.exe"
+          $env:PATH = "$env:RUNNER_TEMP;$env:PATH"
+          python -m unittest discover -s tests -v
+      - name: Test hardware gate, updater and provisioning, then build setup
+        shell: powershell
+        run: .\windows\build.ps1 -PackageOnly -Test
+      - name: Exercise the WebView2 desktop queue
+        shell: powershell
+        run: |
+          .\windows\setup\WebView.ps1
+          .\windows\tests\queue\Test-Queue.ps1
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows
+          path: |
+            dist/Xync-Upscale-Setup-x64.exe
+            dist/Xync-Upscale-Setup-x64.exe.sha256
+          if-no-files-found: error
+          retention-days: 10
+
+  mac:
+    needs: plan
+    if: needs.plan.outputs.mac == 'true'
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    env:
+      XYNC_VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - run: "python -m pip install --only-binary=:all: -r mac/requirements.txt"
+      - name: Build, test and mount the Intel Mac DMG and test the model-free update
+        run: bash mac/build.sh
+      - name: Diagnostics
+        if: always()
+        run: tail -n 40 "$HOME/Library/Application Support/Xync Upscale for Mac/engine.log" || true
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: mac
+          path: |
+            dist/mac/*.dmg
+            dist/mac/*.dmg.sha256
+            dist/mac/*.zip
+            dist/mac/*.zip.sha256
+          retention-days: 10
+          compression-level: 0
+          if-no-files-found: error
+
+  # No app build, test executable, or downloaded artifact runs in this privileged job.
+  publish:
+    needs: [plan, windows, mac]
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.repository == 'dexterR35/xync-image-upscale' && needs.plan.result == 'success' &&
+      (needs.windows.result == 'success' || needs.plan.outputs.windows == 'false') &&
+      (needs.mac.result == 'success' || needs.plan.outputs.mac == 'false')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: xync-releases
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          path: packages
+      - name: Verify build artifacts, sign updates and publish separate releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XYNC_UPDATE_SIGNING_KEY: ${{ secrets.XYNC_UPDATE_SIGNING_KEY }}
+        run: node release/publish.mjs publish
