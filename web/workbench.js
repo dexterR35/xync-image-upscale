@@ -174,7 +174,7 @@
       if (stage.textContent !== text) stage.textContent = text;
     }
 
-    function show(text = "", {elapsed = false, determinate = false, onTick} = {}) {
+    function show(text = "", {elapsed = false, elapsedMs = 0, determinate = false, onTick} = {}) {
       clearInterval(timer);
       overlay.hidden = !text;
       byId("canvas-spinner").hidden = determinate;
@@ -184,7 +184,7 @@
       byId("status").classList.toggle("visually-hidden", Boolean(text));
       message(text);
       if (elapsed) {
-        const start = performance.now();
+        const start = performance.now() - elapsedMs;
         const tick = () => {
           const now = performance.now();
           time.textContent = clock((now - start) / 1000) + " elapsed";

@@ -18,6 +18,8 @@
     install.ps1 -IncludeVideo Install RelayVSR 2× and 4× and the NVIDIA RTX HDR nodes.
     install.ps1 -Verify         Also re-check SHA-256 of models that are already present.
     install.ps1 -ComfyDir PATH  Use a different ComfyUI Portable folder (same as UPSCALE_COMFY_DIR).
+    -Desktop is reserved for Xync Setup after native CUDA preflight. The optional
+    -SourceComfyDir and -SourceRuntimeDir must point to a trusted local install.
 #>
 param(
     [string]$ComfyDir = $env:UPSCALE_COMFY_DIR,
@@ -26,7 +28,10 @@ param(
     [switch]$IncludeRSFNet,
     [switch]$IncludeDeMoE,
     [switch]$IncludeVideo,
-    [switch]$Verify
+    [switch]$Verify,
+    [switch]$Desktop,
+    [string]$SourceComfyDir,
+    [string]$SourceRuntimeDir
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,45 +39,63 @@ $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is very slow with
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Root = $PSScriptRoot
+. (Join-Path $Root "install-hash.ps1")
+if ($Desktop) {
+    if ($env:XYNC_CUDA_VERIFIED -ne "1" -or -not $ComfyDir) {
+        throw "Run Xync Upscale Setup to check CUDA compatibility before desktop installation."
+    }
+    if ([IO.Path]::GetFullPath($ComfyDir) -ne [IO.Path]::GetFullPath((Join-Path $Root "..\ComfyUI_windows_portable"))) {
+        throw "Desktop setup requires its own ComfyUI_windows_portable directory."
+    }
+    $Verify = $true
+    $SkipInt8 = $true
+} elseif ($SourceComfyDir -or $SourceRuntimeDir) {
+    throw "Source directories are only supported by Xync Upscale Setup."
+}
 if (-not $ComfyDir) { $ComfyDir = Join-Path $Root "..\ComfyUI_windows_portable_nvidia\ComfyUI_windows_portable" }
 $ComfyDir = [IO.Path]::GetFullPath($ComfyDir)
 $Downloads = Join-Path $Root ".install"
 $Python = Join-Path $ComfyDir "python_embeded\python.exe"
-$NodeDir = Join-Path $ComfyDir "ComfyUI\custom_nodes\ComfyUI-Kandinsky-ImageSR2"
+$pip = @("-s", "-m", "pip")
+if ($Desktop) { $pip += @("--isolated", "--disable-pip-version-check", "--no-cache-dir") }
+$pip += @("install", "--no-warn-script-location")
 
-$ComfyUrl = "https://github.com/comfyanonymous/ComfyUI/releases/latest/download/ComfyUI_windows_portable_nvidia.7z"
-$NodeUrl = "https://github.com/NidAll/ComfyUI-Kandinsky-ImageSR2/archive/refs/heads/main.zip"
-$SevenZipUrl = "https://www.7-zip.org/a/7zr.exe"
-
-$Models = @(
-    @{ Name = "kandinsky-imagesr-2.0-bf16.safetensors"; Folder = "diffusion_models"; Size = 7959813424; Optional = $false
-       Sha = "ec462e8879e464bf53e69414ea883907a5b8a143f8e979dbe63316720fdfc717"
-       Url = "https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI/resolve/main/kandinsky-imagesr-2.0-bf16.safetensors" },
-    @{ Name = "ae.safetensors"; Folder = "vae"; Size = 335304388; Optional = $false
-       Sha = "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"
-       Url = "https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/main/split_files/vae/ae.safetensors" },
-    @{ Name = "birefnet.safetensors"; Folder = "background_removal"; Size = 444473596; Optional = $false
-       Sha = "9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154"
-       Url = "https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors" },
-    @{ Name = "kandinsky-imagesr-2.0-int8-convrot.safetensors"; Folder = "diffusion_models"; Size = 4032334688; Optional = $true
-       Sha = "fcc47f8ec15c32a1241acb5254b8a473b4ce4b7c59e4a1d9c5e6b383178e4b49"
-       Url = "https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI/resolve/main/kandinsky-imagesr-2.0-int8-convrot.safetensors" }
-)
-if ($IncludeVideo) {
-    $videoModels = Get-Content -LiteralPath (Join-Path $Root "video-models.json") -Raw | ConvertFrom-Json
-    $Models += @($videoModels | ForEach-Object {
-        @{ Name = Split-Path $_.path -Leaf; Folder = Split-Path $_.path -Parent
-           Size = $_.size; Sha = $_.sha256; Url = $_.url; Optional = $false }
-    })
+# Both official Windows builds must stay in sync with shared/Hardware.cs.
+$cu126 = $Desktop -and $env:XYNC_CUDA_BUILD -eq "cu126"
+$ComfyUrl = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.47.0/ComfyUI_windows_portable_nvidia.7z"
+$ComfySha = "8ab3f3f22161689436befe60fcc127a306577ab4eec3b524d0ef6ecd1aed8153"
+$ComfySize = 2107960067
+if ($cu126) {
+    $ComfyUrl = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.47.0/ComfyUI_windows_portable_nvidia_cu126.7z"
+    $ComfySha = "62c91355ce9e69615ed3d9eac1fa84e59c1935d5a678610dd7f628121c4b82d9"
+    $ComfySize = 1999512675
 }
-$PhotoModels = @(
-    @{ Name = "ddcolor_paper_tiny.onnx"; Size = 121324284
-       Sha = "324c626acebe624c3f10fcdf1ca85f3c1ba9e896f1457b2ad5072237e34b5c87"
-       Url = "https://huggingface.co/ipsilondev/ddcolor-onnx/resolve/main/ddcolor_paper_tiny.onnx" },
-    @{ Name = "face_detection_yunet_2023mar.onnx"; Size = 232589
-       Sha = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
-       Url = "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx" }
-)
+$NodeUrl = "https://codeload.github.com/NidAll/ComfyUI-Kandinsky-ImageSR2/zip/9babb2e8287bc2fefd7b975825925318fba1414f"
+$NodeSha = "2cb1f979bf997479361e48311977a22189f720d7b6dbab83d4157e519dee96a5"
+$SevenZipUrl = "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe"
+$SevenZipSha = "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc"
+
+# Share the core manifest with the app's model manager.
+$entries = Get-Content -LiteralPath (Join-Path $Root "models.json") -Raw | ConvertFrom-Json
+if ($IncludeVideo) {
+    $entries += (Get-Content -LiteralPath (Join-Path $Root "video-models.json") -Raw | ConvertFrom-Json)
+}
+$Models = @()
+$PhotoModels = @()
+foreach ($entry in $entries) {
+    $model = @{ Name = Split-Path $entry.path -Leaf; Size = $entry.size; Sha = $entry.sha256; Url = $entry.url }
+    if ($entry.app) {
+        $PhotoModels += $model
+    } else {
+        $model.Folder = Split-Path $entry.path -Parent
+        $Models += $model
+    }
+}
+$Models += @{
+    Name = "kandinsky-imagesr-2.0-int8-convrot.safetensors"; Folder = "diffusion_models"; Size = 4032334688; Optional = $true
+    Sha = "fcc47f8ec15c32a1241acb5254b8a473b4ce4b7c59e4a1d9c5e6b383178e4b49"
+    Url = "https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI/resolve/main/kandinsky-imagesr-2.0-int8-convrot.safetensors"
+}
 if ($IncludeRSFNet) {
     $PhotoModels += @{
         Name = "RSFNet_map_fivek_zas.pth"; Size = 64569318
@@ -105,18 +128,93 @@ function Warn($text) { Write-Host "   [!] $text" -ForegroundColor Yellow }
 function Fail($text) { Write-Host ""; Write-Host "   [x] $text" -ForegroundColor Red; exit 1 }
 function GB($bytes) { "{0:N2} GB" -f ($bytes / 1GB) }
 
-function Get-File($url, $target) {
-    # curl.exe ships with Windows 10 1803+; -C - resumes an interrupted download.
-    $part = "$target.part"
-    New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
-    & curl.exe -L --fail --retry 5 --retry-delay 3 -C - --progress-bar -o $part $url
-    if ($LASTEXITCODE -ne 0) { Fail "Download failed (curl exit $LASTEXITCODE): $url`n       Run the installer again to resume." }
-    Move-Item -Force $part $target
-}
-
 function Test-Hash($path, $sha) {
     Info "Checking SHA-256 of $(Split-Path $path -Leaf)..."
-    return (Get-FileHash -Algorithm SHA256 $path).Hash.ToLower() -eq $sha
+    return (Get-InstallHash $path) -eq $sha
+}
+
+function Get-File($url, $target, $sha, [long]$size = 0, $source = $null) {
+    # Never publish an unverified archive or model. Retain partial HTTP downloads
+    # after a network failure so the next run of Setup can resume.
+    if ($sha -notmatch '^[a-f0-9]{64}$') { Fail "No SHA-256 for $target." }
+    if ((Test-Path -LiteralPath $target -PathType Leaf) -and (Test-Hash $target $sha)) { return }
+    $part = "$target.part"
+    [IO.Directory]::CreateDirectory((Split-Path $target)) | Out-Null
+    $saved = if ([IO.File]::Exists($part)) { (Get-Item -LiteralPath $part).Length } else { 0 }
+    if ($size -gt 0 -and $saved -ge $size) {
+        if ($saved -eq $size -and (Test-Hash $part $sha)) {
+            Move-Item -Force -LiteralPath $part -Destination $target
+            return
+        }
+        Remove-Item -Force -LiteralPath $part
+    }
+    if ($source -and [IO.File]::Exists($source) -and (Get-Item -LiteralPath $source).Length -eq $size) {
+        Info "Copying $(Split-Path $target -Leaf) from the local installation..."
+        [IO.File]::Copy($source, $part, $true)
+        if (Test-Hash $part $sha) {
+            Move-Item -Force -LiteralPath $part -Destination $target
+            return
+        }
+        Warn "Local copy failed verification. Downloading a clean copy."
+        Remove-Item -Force -LiteralPath $part
+    }
+    Info "Downloading $(Split-Path $target -Leaf)..."
+    $options = @("--disable", "--proto", "=https", "-L", "--fail", "--connect-timeout", "30", "--speed-time", "120", "--speed-limit", "1024",
+                 "--retry", "5", "--retry-delay", "3", "--progress-bar", "-o", $part)
+    & curl.exe @options -C - $url
+    if ($LASTEXITCODE -eq 33) { & curl.exe @options $url } # Range requests unsupported.
+    if ($LASTEXITCODE -ne 0) { Fail "Download failed (curl exit $LASTEXITCODE). Run setup again to resume. $url" }
+    if (($size -gt 0 -and (Get-Item -LiteralPath $part).Length -ne $size) -or -not (Test-Hash $part $sha)) {
+        Remove-Item -Force -LiteralPath $part
+        Fail "$(Split-Path $target -Leaf) failed verification. Run setup again."
+    }
+    Move-Item -Force -LiteralPath $part -Destination $target
+}
+
+function Copy-RuntimeFiles($source, $destination, [string[]]$files = @()) {
+    # robocopy handles long embedded package paths. No junction traversal, no
+    # mirror/delete, no copied permissions or shared writable model links.
+    if (-not $files) { $files = @("/E") }
+    & "$env:SystemRoot\System32\robocopy.exe" $source $destination @files /XJ /R:2 /W:2 /MT:8 /NFL /NDL /NJH /NJS /NP /XD __pycache__ .git /XF *.pyc
+    if ($LASTEXITCODE -ge 8) { Fail "Could not copy $source (robocopy exit $LASTEXITCODE)." }
+}
+
+function Copy-PortableRuntime($source, $destination) {
+    $engine = Join-Path $source "ComfyUI"
+    $target = Join-Path $destination "ComfyUI"
+    # Allowlist the engine's own code. User projects, settings, uploads, outputs,
+    # arbitrary custom nodes and model collections belong to the old install.
+    Info "Copying Python and CUDA libraries..."
+    Copy-RuntimeFiles (Join-Path $source "python_embeded") (Join-Path $destination "python_embeded")
+    Info "Copying ComfyUI..."
+    Copy-RuntimeFiles $engine $target @("*.py", "alembic.ini", "LICENSE", ".comfy_environment", "pyproject.toml", "requirements.txt")
+    foreach ($dir in "alembic_db", "api_server", "app", "blueprints", "comfy", "comfy_api", "comfy_api_nodes",
+                     "comfy_config", "comfy_execution", "comfy_extras", "middleware", "utils") {
+        Copy-RuntimeFiles (Join-Path $engine $dir) (Join-Path $target $dir)
+    }
+}
+
+function Install-NodePack($name, $url, $sha) {
+    $relative = "ComfyUI\custom_nodes\$name"
+    $target = Join-Path $ComfyDir $relative
+    if ([IO.File]::Exists((Join-Path $target "__init__.py"))) { Ok "$name already installed."; return }
+    $stage = Join-Path $Downloads $name
+    if ($SourceComfyDir -and [IO.File]::Exists((Join-Path $SourceComfyDir "$relative\__init__.py"))) {
+        Info "Copying $name..."
+        Copy-RuntimeFiles (Join-Path $SourceComfyDir $relative) $stage
+        $inner = $stage
+    } else {
+        $zip = "$stage.zip"
+        Get-File $url $zip $sha
+        Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force
+        $inner = Get-ChildItem -LiteralPath $stage -Directory | Select-Object -First 1 -ExpandProperty FullName
+        Remove-Item -LiteralPath $zip
+    }
+    if (-not $inner -or -not [IO.File]::Exists((Join-Path $inner "__init__.py"))) { Fail "Unexpected $name layout." }
+    [IO.Directory]::CreateDirectory((Split-Path $target)) | Out-Null
+    Move-Item -LiteralPath $inner -Destination $target
+    if ($inner -ne $stage) { Remove-Item -LiteralPath $stage }
+    Ok "$name installed."
 }
 
 Write-Host "Xync-image-upscale installer" -ForegroundColor Magenta
@@ -128,7 +226,22 @@ if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) { Fail "curl.exe 
 
 $vramGB = 0
 $smi = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
-if ($smi) {
+if ($Desktop) {
+    Ok "Native CUDA preflight passed."
+    foreach ($source in $SourceComfyDir, $SourceRuntimeDir) {
+        if (-not $source) { continue }
+        $src = [IO.Path]::GetFullPath($source).TrimEnd('\') + "\"
+        $dest = [IO.Path]::GetFullPath((Join-Path $Root "..")).TrimEnd('\') + "\"
+        if ($src.StartsWith($dest, [StringComparison]::OrdinalIgnoreCase) -or
+            $dest.StartsWith($src, [StringComparison]::OrdinalIgnoreCase)) {
+            Fail "The setup source and destination must be separate folders."
+        }
+    }
+    if ($SourceComfyDir -and (-not [IO.File]::Exists((Join-Path $SourceComfyDir "python_embeded\python.exe")) -or
+        -not [IO.File]::Exists((Join-Path $SourceComfyDir "ComfyUI\main.py")))) {
+        Fail "The supplied ComfyUI Portable source is incomplete. Run setup without the local source."
+    }
+} elseif ($smi) {
     $gpu = (& nvidia-smi.exe --query-gpu=name,memory.total --format=csv,noheader,nounits | Select-Object -First 1)
     $name, $mem = $gpu -split ",\s*"
     $vramGB = [math]::Round([double]$mem / 1024, 1)
@@ -139,8 +252,7 @@ if ($smi) {
 }
 
 # Work out what still needs downloading so we can check disk space first.
-$needComfy = -not (Test-Path $Python)
-$needNode = -not (Test-Path (Join-Path $NodeDir "__init__.py"))
+$needComfy = -not [IO.File]::Exists($Python)
 $wantInt8 = $IncludeInt8.IsPresent
 if (-not $wantInt8 -and -not $SkipInt8 -and $vramGB -gt 0 -and $vramGB -lt 14) {
     $answer = Read-Host "   Your GPU has $vramGB GB. Also download the smaller INT8 model (4 GB) as a fallback? [y/N]"
@@ -149,12 +261,12 @@ if (-not $wantInt8 -and -not $SkipInt8 -and $vramGB -gt 0 -and $vramGB -lt 14) {
 $modelsToGet = @($Models | Where-Object { -not $_.Optional -or $wantInt8 })
 $missing = @($modelsToGet | Where-Object {
     $file = Join-Path $ComfyDir "ComfyUI\models\$($_.Folder)\$($_.Name)"
-    -not ((Test-Path $file) -and (Get-Item $file).Length -eq $_.Size)
+    -not ([IO.File]::Exists($file) -and (Get-Item -LiteralPath $file).Length -eq $_.Size)
 })
 $modelDirectory = Join-Path $Root ".runtime\models"
 $photoMissing = @($PhotoModels | Where-Object {
     $file = Join-Path $modelDirectory $_.Name
-    -not ((Test-Path $file) -and (Get-Item $file).Length -eq $_.Size)
+    -not ([IO.File]::Exists($file) -and (Get-Item -LiteralPath $file).Length -eq $_.Size)
 })
 
 [double]$needed = 0
@@ -173,52 +285,41 @@ Step "ComfyUI Portable"
 if (-not $needComfy) {
     Ok "Already installed."
 } else {
-    $archive = Join-Path $Downloads "ComfyUI_windows_portable_nvidia.7z"
-    if (-not (Test-Path $archive)) {
-        Info "Downloading ComfyUI Portable (about 2 GB)..."
-        Get-File $ComfyUrl $archive
+    # Publish a desktop runtime only after a complete copy/extraction. A canceled
+    # run must never be treated as installed just because python.exe exists.
+    $parent = if ($Desktop) { $Downloads } else { Split-Path $ComfyDir }
+    $stage = Join-Path $parent "ComfyUI_windows_portable"
+    [IO.Directory]::CreateDirectory($parent) | Out-Null
+    if ($SourceComfyDir) {
+        Copy-PortableRuntime $SourceComfyDir $stage
+    } else {
+        $archive = Join-Path $Downloads (Split-Path $ComfyUrl -Leaf)
+        Get-File $ComfyUrl $archive $ComfySha $ComfySize
+        $seven = Join-Path $Downloads "7zr-26.06.exe"
+        Get-File $SevenZipUrl $seven $SevenZipSha 600064
+        Info "Extracting ComfyUI Portable..."
+        & $seven x $archive "-o$parent" -y | Out-Null
+        if ($LASTEXITCODE -ne 0) { Fail "ComfyUI extraction failed. Check free disk space and run setup again." }
+        Remove-Item -LiteralPath $archive, $seven
     }
-    $seven = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if (-not $seven) {
-        $seven = Join-Path $Downloads "7zr.exe"
-        if (-not (Test-Path $seven)) { Info "Downloading the 7-Zip extractor from 7-zip.org..."; Get-File $SevenZipUrl $seven }
+    if ($Desktop) {
+        [IO.Directory]::Move($stage, $ComfyDir)
     }
-    $parent = Split-Path $ComfyDir
-    New-Item -ItemType Directory -Force $parent | Out-Null
-    Info "Extracting to $parent ..."
-    & $seven x $archive "-o$parent" -y | Out-Null
-    if ($LASTEXITCODE -ne 0) { Fail "Extraction failed. Delete $archive and run again." }
-    if (-not (Test-Path $Python)) {
-        Fail "ComfyUI was extracted but $Python was not found. The archive layout may have changed."
+    if (-not [IO.File]::Exists($Python) -or -not [IO.File]::Exists((Join-Path $ComfyDir "ComfyUI\main.py"))) {
+        Fail "The ComfyUI Portable layout is incomplete. Check your source and try again."
     }
-    Remove-Item -Force $archive
     Ok "Installed."
 }
 
 # ---------- 3. Kandinsky node pack ----------
 Step "Kandinsky ImageSR 2.0 nodes"
-if (-not $needNode) {
-    Ok "Already installed."
-} else {
-    $zip = Join-Path $Downloads "kandinsky-nodes.zip"
-    $unpack = Join-Path $Downloads "kandinsky-nodes"
-    Info "Downloading node pack from GitHub..."
-    Get-File $NodeUrl $zip
-    if (Test-Path $unpack) { Remove-Item -Recurse -Force $unpack }
-    Expand-Archive -Path $zip -DestinationPath $unpack
-    $inner = Get-ChildItem $unpack -Directory | Select-Object -First 1
-    if (-not $inner -or -not (Test-Path (Join-Path $inner.FullName "__init__.py"))) { Fail "Unexpected node pack layout." }
-    New-Item -ItemType Directory -Force (Split-Path $NodeDir) | Out-Null
-    Move-Item $inner.FullName $NodeDir
-    Remove-Item -Recurse -Force $unpack, $zip
-    Ok "Installed."
-}
+Install-NodePack "ComfyUI-Kandinsky-ImageSR2" $NodeUrl $NodeSha
 
 # comfy-kitchen ships with recent ComfyUI; the node pack needs 0.2.36 or newer.
-$kitchen = & $Python -c "import importlib.metadata as m; print(m.version('comfy-kitchen'))" 2>$null
+$kitchen = & $Python -s -c "import importlib.metadata as m, importlib.util as u; print(m.version('comfy-kitchen') if u.find_spec('comfy_kitchen') else '0.0.0')"
 if ($LASTEXITCODE -ne 0 -or -not $kitchen -or [version]($kitchen -replace '[^0-9.].*$', '') -lt [version]"0.2.36") {
     Info "Installing comfy-kitchen 0.2.36 or newer..."
-    & $Python -s -m pip install --no-warn-script-location "comfy-kitchen>=0.2.36"
+    & $Python @pip "comfy-kitchen==0.2.42"
     if ($LASTEXITCODE -ne 0) { Fail "Could not install comfy-kitchen." }
 }
 Ok "comfy-kitchen $(& $Python -c "import importlib.metadata as m; print(m.version('comfy-kitchen'))")"
@@ -226,14 +327,36 @@ Ok "comfy-kitchen $(& $Python -c "import importlib.metadata as m; print(m.versio
 & $Python -s -c "import importlib.util as u; raise SystemExit(0 if u.find_spec('onnxruntime') else 1)"
 if ($LASTEXITCODE -ne 0) {
     Info "Installing ONNX Runtime for DDColor..."
-    & $Python -s -m pip install --no-warn-script-location onnxruntime
+    & $Python @pip "onnxruntime==1.32.0"
     if ($LASTEXITCODE -ne 0) { Fail "Could not install ONNX Runtime." }
 }
 & $Python -s -c "import importlib.util as u; raise SystemExit(0 if u.find_spec('cv2') else 1)"
 if ($LASTEXITCODE -ne 0) {
     Info "Installing OpenCV for photo editing..."
-    & $Python -s -m pip install --no-warn-script-location opencv-python-headless
+    & $Python @pip "opencv-python-headless==5.1.0.95"
     if ($LASTEXITCODE -ne 0) { Fail "Could not install OpenCV." }
+}
+
+if ($Desktop) {
+    Step "Testing CUDA"
+    # Exercise an actual kernel before downloading the large model checkpoints.
+    & $Python -s -c @'
+import torch, av, aiohttp, cv2, onnxruntime, PIL, safetensors
+if not torch.cuda.is_available():
+    raise SystemExit('PyTorch could not initialize CUDA.')
+probe = torch.ones(8, device='cuda', dtype=torch.float16)
+if probe.sum().item() != 8:
+    raise SystemExit('CUDA calculation failed.')
+sm = torch.cuda.get_device_capability()
+print('PyTorch', torch.__version__, 'CUDA', torch.version.cuda, 'on', torch.cuda.get_device_name(), 'SM', sm)
+print('Compiled architectures:', torch.cuda.get_arch_list())
+if sm[0] < 8:
+    import torch.nn.functional as F
+    inputs = torch.ones((1,1,16,32), device='cuda', dtype=torch.float16)
+    if not F.scaled_dot_product_attention(inputs, inputs, inputs).isfinite().all().item():
+        raise SystemExit('CUDA attention test failed.')
+'@
+    if ($LASTEXITCODE -ne 0) { Fail "CUDA runtime test failed. Check the NVIDIA driver and runtime dependencies." }
 }
 
 if ($IncludeVideo) {
@@ -242,28 +365,39 @@ if ($IncludeVideo) {
     if (-not (Select-String -LiteralPath $wanNodes -Pattern "class RelayVSRConditioning" -Quiet)) {
         Fail "This ComfyUI build needs an update to include RelayVSR."
     }
-    $vfxNode = Join-Path $ComfyDir "ComfyUI\custom_nodes\ComfyUI_Nvidia_VFX_Nodes"
-    if (-not (Test-Path -LiteralPath (Join-Path $vfxNode "__init__.py"))) {
-        $revision = "38d790ded00650681fa3645362efe28c8560cf40"
-        $videoSetup = Join-Path $Downloads ("vfx-" + [guid]::NewGuid().ToString("N"))
-        $videoArchive = Join-Path $videoSetup "nodes.zip"
-        Get-File "https://codeload.github.com/Comfy-Org/ComfyUI_Nvidia_VFX_Nodes/zip/$revision" $videoArchive
-        Expand-Archive -LiteralPath $videoArchive -DestinationPath $videoSetup
-        Move-Item -LiteralPath (Join-Path $videoSetup "ComfyUI_Nvidia_VFX_Nodes-$revision") -Destination $vfxNode
-        Remove-Item -LiteralPath $videoArchive
-        Remove-Item -LiteralPath $videoSetup
+    if ($Desktop -and $env:XYNC_GPU_NAME -match '\bGTX\b') {
+        Info "Skipping RTX-only video effects on this graphics card."
+    } else {
+        $vfxUrl = "https://codeload.github.com/Comfy-Org/ComfyUI_Nvidia_VFX_Nodes/zip/38d790ded00650681fa3645362efe28c8560cf40"
+        Install-NodePack "ComfyUI_Nvidia_VFX_Nodes" $vfxUrl "84cab81198addab7af3de652b6af8b3413b9ffed9f3ba418f8b59245c97f6322"
+        & $Python -s -c "import importlib.util as u; raise SystemExit(0 if u.find_spec('nvvfx') else 1)"
+        if ($LASTEXITCODE -ne 0) {
+            # Portable Python cannot load the PyPI stub through pip's isolated build environment.
+            $vfxWheel = "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.0.0-cp312-abi3-win_amd64.whl#sha256=cebaa12411f7e22b39293205c5c4d07b8073d14ca1e0e7727ee4375207a36445"
+            & $Python @pip $vfxWheel
+            if ($LASTEXITCODE -ne 0) { Fail "Could not install NVIDIA Video Effects." }
+            & $Python -s -c "import nvvfx; assert hasattr(nvvfx, 'TrueHDR')"
+            if ($LASTEXITCODE -ne 0) { Fail "NVIDIA Video Effects could not load." }
+        }
     }
-    & $Python -s -c "import nvvfx; assert hasattr(nvvfx, 'TrueHDR')"
-    if ($LASTEXITCODE -ne 0) {
-        # Portable Python cannot load the PyPI stub through pip's isolated build environment.
-        $vfxWheel = "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.0.0-cp312-abi3-win_amd64.whl#sha256=cebaa12411f7e22b39293205c5c4d07b8073d14ca1e0e7727ee4375207a36445"
-        & $Python -s -m pip install --no-warn-script-location $vfxWheel
-        if ($LASTEXITCODE -ne 0) { Fail "Could not install NVIDIA Video Effects." }
-    }
-    if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
+    if ($Desktop) {
+        $bin = Join-Path $Root ".runtime\bin"
+        $env:PATH = "$bin;$env:PATH"
+        if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
+            Info "Installing a private FFmpeg for video export..."
+            $wheel = "https://files.pythonhosted.org/packages/2c/c6/fa760e12a2483469e2bf5058c5faff664acf66cadb4df2ad6205b016a73d/imageio_ffmpeg-0.6.0-py3-none-win_amd64.whl#sha256=02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a"
+            & $Python @pip $wheel
+            if ($LASTEXITCODE -ne 0) { Fail "Could not install FFmpeg." }
+            [IO.Directory]::CreateDirectory($bin) | Out-Null
+            & $Python -s -c "import imageio_ffmpeg as f, shutil, sys; shutil.copyfile(f.get_ffmpeg_exe(), sys.argv[1])" (Join-Path $bin "ffmpeg.exe")
+            if ($LASTEXITCODE -ne 0) { Fail "Could not prepare FFmpeg." }
+        }
+        & ffmpeg.exe -version | Out-Null
+        if ($LASTEXITCODE -ne 0) { Fail "FFmpeg could not run." }
+    } elseif (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
         Warn "Video export needs FFmpeg on PATH."
     }
-    Ok "RelayVSR and NVIDIA RTX HDR nodes are available."
+    Ok "Video dependencies installed."
 }
 
 # ---------- 4. Models ----------
@@ -274,30 +408,40 @@ foreach ($model in ($modelsToGet + $PhotoModels)) {
     } else {
         Join-Path $modelDirectory $model.Name
     }
-    $present = (Test-Path $file) -and (Get-Item $file).Length -eq $model.Size
+    $present = [IO.File]::Exists($file) -and (Get-Item -LiteralPath $file).Length -eq $model.Size
     if ($present -and -not $Verify) { Ok "$($model.Name) (already present)"; continue }
-    if ($present -and (Test-Hash $file $model.Sha)) { Ok "$($model.Name) (verified)"; continue }
-    if ($present) { Warn "$($model.Name) is corrupted. Downloading it again."; Remove-Item -Force $file }
-    Info "Downloading $($model.Name) ($(GB $model.Size))..."
-    Get-File $model.Url $file
-    if ((Get-Item $file).Length -ne $model.Size -or -not (Test-Hash $file $model.Sha)) {
-        Remove-Item -Force $file
-        Fail "$($model.Name) failed verification and was deleted. Run the installer again."
+    $source = if ($model.Folder -and $SourceComfyDir) {
+        Join-Path $SourceComfyDir "ComfyUI\models\$($model.Folder)\$($model.Name)"
+    } elseif (-not $model.Folder -and $SourceRuntimeDir) {
+        Join-Path $SourceRuntimeDir "models\$($model.Name)"
     }
-    Ok "$($model.Name) (downloaded and verified)"
+    Info "$($model.Name) ($(GB $model.Size))"
+    Get-File $model.Url $file $model.Sha $model.Size $source
+    Ok "$($model.Name) (verified)"
 }
 
-if ((Test-Path $Downloads) -and -not (Get-ChildItem $Downloads -Recurse -File -Force)) {
-    Remove-Item -Recurse -Force $Downloads -ErrorAction SilentlyContinue
+if ((Test-Path -LiteralPath $Downloads) -and -not (Get-ChildItem -LiteralPath $Downloads -Force)) {
+    Remove-Item -LiteralPath $Downloads
 }
 
 Step "GPU AVIF exporter"
-& (Join-Path $Root "install-avif.ps1")
+& (Join-Path $Root "install-avif.ps1") -SourceRuntimeDir $SourceRuntimeDir
 
 Step "Large image previews"
 $previewLibs = Join-Path $Root ".runtime\preview-libs"
-& $Python -s -m pip install --upgrade --target $previewLibs --no-warn-script-location "pyvips[binary]==3.2.0"
-if ($LASTEXITCODE -ne 0) { Fail "Could not install the History preview library." }
+if ($SourceRuntimeDir -and [IO.Directory]::Exists((Join-Path $SourceRuntimeDir "preview-libs"))) {
+    Copy-RuntimeFiles (Join-Path $SourceRuntimeDir "preview-libs") $previewLibs
+} else {
+    & $Python @pip --no-build-isolation --upgrade --target $previewLibs "pyvips[binary]==3.2.0"
+    if ($LASTEXITCODE -ne 0) { Fail "Could not install the History preview library." }
+}
+if ($Desktop) {
+    & $Python -s -c "import sys; sys.path.insert(0,sys.argv[1]); import server; server.create_app()" $Root
+    if ($LASTEXITCODE -ne 0) { Fail "The desktop runtime failed to load. Check the setup log." }
+    Step "Done"
+    Ok "Xync Upscale is ready."
+    exit 0
+}
 
 Step "Done"
 Ok "Xync-image-upscale is ready. Double-click 'Start Upscale.bat' to launch it."

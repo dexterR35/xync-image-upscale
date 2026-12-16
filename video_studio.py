@@ -43,6 +43,11 @@ RELAY_FILES = {
 HDR_TRANSFERS = {16, 18}  # SMPTE ST 2084 and ARIB STD-B67
 
 
+def hdr_unsupported(devices):
+    return any(device.get("type") == "cuda" and re.search(r"\bGTX\b", device.get("name", ""), re.I)
+               for device in devices)
+
+
 def hdr_preset(devices):
     gpu = next((device["name"] for device in devices if device.get("type") == "cuda"), "")
     preset = VIDEO_MODES["hdr"]
@@ -276,7 +281,9 @@ class VideoStudio:
                 needs.append(f"the {VIDEO_MODES[mode]['label']} models")
             if needs:
                 reasons[mode] = "Missing " + " and ".join(needs) + "."
-        if not hdr:
+        if hdr_unsupported(stats.get("devices", [])):
+            reasons["hdr"] = "HDR video enhancement requires an NVIDIA RTX GPU."
+        elif not hdr:
             reasons["hdr"] = "Missing the NVIDIA RTX HDR extension."
         if not ffmpeg:
             for mode in VIDEO_MODES:
@@ -324,6 +331,8 @@ class VideoStudio:
             fps_factor = VIDEO_MODES[mode]["fps_factor"]
             if mode == "hdr":
                 stats = await self.engine(request, "/system_stats")
+                if hdr_unsupported(stats["devices"]):
+                    raise web.HTTPServiceUnavailable(text="HDR video enhancement requires an NVIDIA RTX GPU.")
                 fps_factor = hdr_preset(stats["devices"])["fps_factor"]
         except (ClientError, TimeoutError) as error:
             raise web.HTTPServiceUnavailable(text="ComfyUI is still starting. See comfy.log.") from error

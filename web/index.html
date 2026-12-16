@@ -1,5 +1,5 @@
 <!-- workspace:scripts -->
-  <script defer src="/assets/studio.js?v=18"></script>
+  <script defer src="/assets/studio.js?v=20"></script>
   <script defer src="/assets/analytics.js?v=9"></script>
 <!-- workspace:tabs -->
     <nav class="tool-tabs" role="tablist" aria-label="Image tools">
@@ -21,6 +21,7 @@
             <label><input type="radio" name="factor" value="4"><span><b>4×</b><small>Print</small></span></label>
           </div>
           <p id="scale-note" class="hint">Double the image dimensions.</p>
+          <label class="switch" id="int8-option" hidden><input type="checkbox" id="use-int8"><span class="track" aria-hidden="true"></span><span>Use smaller INT8 model</span></label>
         </fieldset>
 
         <section class="card" data-tool-panel="upscale">

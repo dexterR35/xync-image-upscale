@@ -22,6 +22,7 @@
 /* ---------- Base ---------- */
 * { box-sizing: border-box }
 [hidden] { display: none !important }
+body[data-desktop] .server-control { display: none }
 html, body { height: 100% }
 body {
   margin: 0; color: var(--ink); background: var(--bg-0); overflow: hidden;
@@ -152,7 +153,36 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 .workbench.no-history { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) 0 }
 
 /* ---------- Sidebar ---------- */
-.settings { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line-soft); background: var(--bg-1) }
+.settings, #settings { display: flex; flex-direction: column; min-height: 0; min-width: 0 }
+.settings { border-right: 1px solid var(--line-soft); background: var(--bg-1) }
+#settings { flex: 1 1 auto }
+#image-queue { flex: none; padding: 8px 12px 12px; border-bottom: 1px solid var(--line-mid) }
+.queue-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px }
+.queue-head h2 { font-size: 11px; font-weight: 650; color: var(--ink-2); letter-spacing: .08em; text-transform: uppercase }
+#queue-count { font-size: 11px; color: var(--violet) }
+#queue-new { padding: 3px 4px; font-size: 11px; white-space: nowrap; gap: 2px; margin-left: auto }
+#queue-new svg { width: 13px; height: 13px }
+#queue-refresh { margin-left: auto }
+#queue-new:not([hidden]) + #queue-refresh { margin-left: 0 }
+#queue-notice { margin-bottom: 7px; color: #ffcd91; font-size: 11px }
+#queue-notice:empty { display: none }
+#queue-list { list-style: none; display: grid; gap: 6px; margin: 0; padding: 0; max-height: min(185px, 26vh); overflow: auto; scrollbar-width: thin; scrollbar-color: #363344 transparent }
+.queue-job { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 4px; border-radius: var(--radius); border: 1px solid var(--line-mid); background: rgba(255,255,255,.025) }
+.queue-open { min-width: 0; flex: 1; justify-content: start; gap: 9px; text-align: left; padding: 3px; border: 0; background: transparent }
+.queue-open:focus-visible { outline-offset: -1px }
+.queue-thumb { flex: none; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 4px; background: var(--purple-soft); color: var(--violet) }
+.queue-thumb img { display: block; width: 100%; height: 100%; border-radius: inherit; object-fit: cover; min-height: 0; min-width: 0 }
+.queue-caption { min-width: 0; display: grid; gap: 2px }
+.queue-caption strong, .queue-status { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.queue-caption strong { font-size: 12px; font-weight: 600 }
+.queue-status { font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 11px }
+.queue-job[data-state="running"] { border-color: rgba(166,139,255,.5); background: rgba(139,92,246,.09) }
+.queue-job[data-state="running"] .queue-status { color: #c4abff }
+.queue-job[data-state="complete"] .queue-status { color: #8ae8ba }
+.queue-job[data-state="failed"] .queue-status { color: #ffb4b6 }
+.queue-cancel, .queue-dismiss { flex: none; padding: 6px; font-size: 11px }
+.queue-cancel { color: var(--ink-2) }
+.queue-cancel:hover:enabled { color: #ffb4b6; background: rgba(229,72,77,.12) }
 .fields { flex: 1; overflow: auto; padding: 12px; display: grid; gap: 10px; align-content: start; scrollbar-width: thin; scrollbar-color: #2a2836 transparent }
 .tool-tabs { display: flex; padding: 3px; gap: 2px; border: 1px solid var(--line-mid); border-radius: 7px; background: var(--bg-1) }
 .tool-tabs button { white-space: nowrap; border-color: transparent; background: transparent; color: var(--ink-2) }
@@ -399,7 +429,10 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 .history-status:empty { display: none }
 
 /* ---------- Responsive and motion ---------- */
-@media (max-width: 1100px) { :root { --sidebar-w: 260px; --history-w: 320px } }
+@media (max-width: 1100px) {
+  :root { --sidebar-w: 260px; --history-w: 320px }
+  #queue-count:has(+ #queue-new:not([hidden])) { display: none }
+}
 @media (max-width: 760px) {
   .top-actions { flex-wrap: wrap; gap: 4px }
   main.workbench { height: auto }

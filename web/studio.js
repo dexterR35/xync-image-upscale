@@ -202,7 +202,7 @@ function updateControls() {
   run.disabled = processing || previewLoading || (removing ? (!file && !shown) || shown?.cut : deblurring ? (!file && !deblurAsset())
     : !ready || !file || outputTooLarge() || (masked && !maskHasPaint));
   updateBgTools();
-  for (const tab of toolTabs) tab.disabled = processing;
+  for (const tab of toolTabs) tab.disabled = processing && !canLeaveCanvas();
 }
 
 function formatDimensions() {
@@ -500,6 +500,8 @@ async function json(path, options) {
 async function checkEngine() {
   try {
     const info = await json("/status");
+    byId("int8-option").hidden = !info.int8;
+    if (info.ready && !info.int8) byId("use-int8").checked = false;
     if (ready !== info.ready && file && !busy && !previewLoading && download.hidden) {
       statusText.textContent = info.ready ? "Ready to upscale" : "Waiting for the engine";
     }
@@ -518,17 +520,17 @@ async function checkEngine() {
 const updateLoadingMessage = loading.message;
 const updateUpscaleProgress = loading.progress;
 
-function setUpscalePhase(phase) {
+function setUpscalePhase(phase, elapsedMs = 0) {
   if (upscaleProgress.phase === phase) return;
   upscaleProgress.phase = phase;
   const running = phase === "running";
-  upscaleProgress.started = running ? performance.now() : undefined;
+  upscaleProgress.started = running ? performance.now() - elapsedMs : undefined;
   loading.scanning(running);
   updateUpscaleProgress({upload: 0.02, queue: 0.08, running: 0.12, complete: 1}[phase]);
 }
 
-function showCanvasLoading(message = "", elapsed = false) {
-  loading.show(message, {elapsed, determinate: busy === "upscale", onTick: now => {
+function showCanvasLoading(message = "", elapsed = false, elapsedMs = 0) {
+  loading.show(message, {elapsed, elapsedMs, determinate: busy === "upscale", onTick: now => {
     if (upscaleProgress?.started !== undefined) {
       const runningFor = (now - upscaleProgress.started) / 1000;
       updateUpscaleProgress(0.12 + 0.83 * (1 - Math.exp(-runningFor / upscaleProgress.timeConstant)));
@@ -536,7 +538,7 @@ function showCanvasLoading(message = "", elapsed = false) {
   }});
 }
 
-function setBusy(operation, message) {
+function setBusy(operation, message, elapsedMs = 0) {
   busy = operation;
   const upscaling = busy === "upscale";
   loading.animate(upscaling, view, original.currentSrc || original.src);
@@ -550,11 +552,13 @@ function setBusy(operation, message) {
   }
   for (const element of form.elements) element.disabled = Boolean(busy);
   picker.disabled = Boolean(busy);
-  showCanvasLoading(message, Boolean(busy));
+  showCanvasLoading(message, Boolean(busy), elapsedMs);
   updateControls();
 }
 
-// The job in flight, so Cancel can find it. cancelled is set as soon as the user asks.
+// One selected job owns the canvas. Other jobs keep running in the shared queue.
+const imageQueue = UI.imageQueue;
+const newImage = byId("queue-new");
 let activeJob;
 
 class Cancelled extends Error {}
@@ -573,7 +577,7 @@ async function cancelJob() {
 
 async function requestCancel(id) {
   try {
-    await json("/jobs/" + id + "/cancel", {method: "POST"});
+    await imageQueue.cancel(id);
   } catch (error) {
     if (activeJob?.id !== id) return;
     activeJob.cancelled = false;
@@ -597,6 +601,7 @@ form.addEventListener("submit", async (event) => {
   const masked = protect.checked;
   const options = {
     factor: selectedFactor(), notes: notes.value,
+    checkpoint: byId("use-int8").checked ? "int8" : "bf16",
     creativity: Number((masked ? baseCreativity : creativity).value),
     // Engine settings (precision, decode, tiling, attention) are fixed server-side at best quality.
     source_name: file.name,
@@ -624,61 +629,202 @@ form.addEventListener("submit", async (event) => {
     }
     setUpscalePhase("queue");
     updateLoadingMessage("Queueing upscale…");
+    imageQueue.remember({...options, image: uploadedImage});
     const {id} = await json("/jobs", {
-      method: "POST", headers: {"Content-Type": "application/json"},
+      method: "POST", keepalive: true, headers: {"Content-Type": "application/json", ...imageQueue.headers},
       body: JSON.stringify({...options, image: uploadedImage})
     });
     run.id = id;
+    imageQueue.submitted({...options, image: uploadedImage, id});
     if (run.cancelled) {
       await requestCancel(id);
     }
-    updateLoadingMessage("Waiting for the engine…");
-    for (;;) {
-      const job = await json("/jobs/" + id);
-      if (job.state === "cancelled") throw new Cancelled();
-      if (!run.cancelled) {
-        if (job.state === "queued") {
-          setUpscalePhase("queue");
-          updateLoadingMessage(job.ahead ? `Waiting in queue · ${job.ahead} ahead` : "Waiting in queue…");
-        } else if (job.state === "running") {
-          setUpscalePhase("running");
-          updateLoadingMessage(options.deblur_order
-            ? `Upscale + deblur · ${options.deblur_order === "before" ? "before" : "after"}`
-            : `Upscaling at ${options.factor}×…`);
-        }
-      }
-      if (job.state === "failed") throw new Error(job.message);
-      if (job.state === "complete") {
-        cancelRun.disabled = true;
-        setUpscalePhase("complete");
-        updateLoadingMessage("Loading result preview…");
-        try {
-          const asset = await loadAssetPreview(job.url, job.width, job.height);
-          resultPixels = {width: job.width || asset.image.naturalWidth, height: job.height || asset.image.naturalHeight, url: asset.endpoint};
-          result.src = asset.display;
-        } catch {
-          showResult(job.url, false);
-          setShown(job.name, job.url, null, null);
-          statusText.textContent = "PNG saved. Preview unavailable.";
-          loadHistory(true, job.name);
-          break;
-        }
-        showResult(job.url);
-        setShown(job.name, job.url, null, "result");
-        resetComparison();
-        statusText.textContent = options.deblur_order ? "Upscale and deblur complete" : "Upscale complete";
-        loadHistory(true, job.name);
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 850));
-    }
+    if (run.navigate) location.assign(run.navigate);
   } catch (error) {
     statusText.textContent = error instanceof Cancelled
       ? "Upscale cancelled" : error.message;
-  } finally {
-    activeJob = undefined;
-    setBusy();
+    releaseCanvas();
+    imageQueue.refresh();
   }
+});
+
+// Navigating away during a large upload would abort the file transfer. Continue
+// to the requested workspace as soon as the server has accepted the image job.
+document.querySelector('.top-actions a[href="/video"]').addEventListener("click", event => {
+  if (!activeJob || activeJob.id || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  event.preventDefault();
+  activeJob.navigate = event.currentTarget.href;
+  updateLoadingMessage("Opening video after the image is queued…");
+});
+
+function canLeaveCanvas() {
+  return Boolean(activeJob?.id && !activeJob.completing && !imageQueue.legacy);
+}
+
+function releaseCanvas(keepSelection = false) {
+  if (!keepSelection) imageQueue.release(activeJob.id);
+  activeJob = undefined;
+  newImage.hidden = true;
+  setBusy();
+}
+
+newImage.addEventListener("click", () => {
+  const chooser = document.createElement("input");
+  chooser.type = "file";
+  chooser.accept = picker.accept;
+  chooser.onchange = () => {
+    if (!chooser.files[0]) return;
+    if (activeJob?.id) releaseCanvas();
+    chooseImage(chooser.files[0]);
+  };
+  chooser.click();
+});
+
+async function updateCanvasJob(job) {
+  const run = activeJob;
+  if (!run || run.completing) return;
+  if (!job) {
+    statusText.textContent = "Job no longer in the queue. Check History for the result.";
+    releaseCanvas();
+    loadHistory();
+    return;
+  }
+  if (imageQueue.active(job)) {
+    newImage.hidden = imageQueue.legacy;
+    for (const tab of toolTabs) tab.disabled = !canLeaveCanvas();
+    const cancelling = run.cancelled || job.cancel_requested || imageQueue.cancelling(job.id);
+    cancelRun.disabled = cancelling;
+    cancelRun.lastChild.textContent = cancelling ? "Cancelling…" : "Cancel";
+    if (cancelling) {
+      loading.scanning(false);
+      updateLoadingMessage("Cancelling…");
+    } else if (job.state === "queued") {
+      setUpscalePhase("queue");
+      updateLoadingMessage(job.ahead ? `Waiting in queue · ${job.ahead} ahead` : "Waiting in queue…");
+    } else {
+      setUpscalePhase("running", Math.max(0, Date.now() - (job.started || job.created)));
+      updateLoadingMessage(job.deblur_order
+        ? `Upscale + deblur · ${job.deblur_order === "before" ? "before" : "after"}`
+        : `Upscaling at ${job.factor}×…`);
+    }
+    return;
+  }
+  if (job.state !== "complete") {
+    statusText.textContent = job.message || (job.state === "cancelled" ? "Upscale cancelled" : "Upscale failed.");
+    releaseCanvas();
+    return;
+  }
+  run.completing = true;
+  cancelRun.disabled = true;
+  newImage.hidden = true;
+  for (const tab of toolTabs) tab.disabled = true;
+  setUpscalePhase("complete");
+  updateLoadingMessage("Loading result preview…");
+  const message = job.deblur_order ? "Upscale and deblur complete" : "Upscale complete";
+  if (!file) {
+    // On an old server, only a finished result has a source preview.
+    releaseCanvas();
+    await openAsset({...job, kind: "upscale", source: job.image}, message);
+  } else {
+    const asset = await loadAssetPreview(job.url, job.width, job.height).catch(() => null);
+    if (run !== activeJob) return;
+    if (asset) {
+      resultPixels = {width: job.width || asset.image.naturalWidth, height: job.height || asset.image.naturalHeight, url: asset.endpoint};
+      result.src = asset.display;
+    }
+    showResult(job.url, Boolean(asset));
+    setShown(job.name, job.url, null, asset ? "result" : null);
+    if (asset) resetComparison();
+    statusText.textContent = asset ? message : "PNG saved. Preview unavailable.";
+    releaseCanvas();
+  }
+  loadHistory(true, job.name);
+}
+
+async function restoreJob(job) {
+  if (activeJob?.id === job.id || (busy && !activeJob?.id)) return;
+  if (activeJob) releaseCanvas();
+  selectTool("upscale", false);
+  imageQueue.remember(job);
+  if (imageQueue.legacy && job.state === "complete") {
+    imageQueue.release(job.id);
+    await openAsset({...job, kind: "upscale", source: job.image}, "Upscale complete");
+    return;
+  }
+  const current = beginPreview("Restoring upscale…");
+  let url;
+  try {
+    if (imageQueue.legacy) {
+      byId("file-name").textContent = job.source_name || "Image";
+    } else {
+      if (job.image === uploadedImage && file) {
+        shown = undefined;
+        showResult();
+      } else {
+        const source = await imageQueue.source(job.id);
+        url = URL.createObjectURL(source);
+        const image = await decodeImage(url);
+        if (current !== selection) return;
+        const selected = new File([source], job.source_name || job.image, {type: source.type});
+        setSourceImage(selected, url, image);
+        await original.decode();
+        if (current !== selection) return;
+      }
+      uploadedImage = job.image;
+      currentAsset = undefined;
+      markCurrent();
+    }
+    if (["1", "2", "4"].includes(job.factor)) form.elements.factor.value = job.factor;
+    if (job.creativity != null) creativity.value = job.creativity;
+    byId("chroma-denoise").checked = Boolean(job.chroma_denoise);
+    byId("use-int8").checked = job.checkpoint === "int8";
+    upscaleDeblur.checked = Boolean(job.deblur_order);
+    form.elements["upscale-deblur-order"].value = job.deblur_order || "before";
+    upscaleBlurMode.value = job.deblur_mode || "auto";
+    notes.value = job.notes || "";
+    protect.checked = false;
+    setMaskEditing(false);
+  } catch {
+    if (current !== selection) return;
+    if (job.state === "complete") {
+      imageQueue.release(job.id);
+      await openAsset({...job, kind: "upscale", source: job.image}, "Upscale complete");
+      return;
+    }
+    byId("hud-top").hidden = false;
+    statusText.textContent = "Source unavailable. Select the job in the queue to retry.";
+    return;
+  } finally {
+    if (url && url !== sourceUrl) URL.revokeObjectURL(url);
+    finishPreview(current);
+  }
+  if (current !== selection) return;
+  activeJob = {id: job.id, cancelled: false};
+  setBusy("upscale", "Checking upscale…", Math.max(0, Date.now() - job.created));
+  updateCanvasJob(job);
+  // The job may have finished while its original was downloading.
+  if (imageQueue.active(job)) imageQueue.refresh();
+}
+
+let previouslyActive = new Set();
+imageQueue.connect({
+  open: restoreJob,
+  update(jobs, chosen) {
+    if (jobs.some(job => previouslyActive.has(job.id) && job.state === "complete" && job.id !== activeJob?.id)) {
+      loadHistory();
+    }
+    previouslyActive = new Set(jobs.filter(imageQueue.active).map(job => job.id));
+    if (activeJob?.id) updateCanvasJob(jobs.find(job => job.id === activeJob.id));
+    else if (chosen && !selection && !busy) restoreJob(chosen);
+  },
+  offline(failures) {
+    if (!activeJob?.id || activeJob.completing) return;
+    updateLoadingMessage("Reconnecting to the queue…");
+    if (failures >= 8) {
+      statusText.textContent = "Connection lost. Select the job in the queue to resume.";
+      releaseCanvas();
+    }
+  },
 });
 
 cancelRun.addEventListener("click", cancelJob);
@@ -820,6 +966,7 @@ async function deleteAsset(item, tile) {
     return;
   }
   UI.store.set(HISTORY_CACHE, UI.store.get(HISTORY_CACHE, []).filter((cached) => cached.name !== item.name));
+  imageQueue.refresh();
   tile.classList.add("removing");
   setTimeout(() => tile.remove(), 300);
   if (shown?.name === item.name) {
@@ -1115,7 +1262,11 @@ byId("export-version").addEventListener("change", async event => {
   if (shown === current) exportMenu.open = true;
 });
 
-function selectTool(next) {
+function selectTool(next, resume = true) {
+  if (canLeaveCanvas() && next !== "upscale") {
+    releaseCanvas(true);
+    statusText.textContent = "Upscale continues in the image queue.";
+  }
   if (busy) return;
   tool = next;
   for (const tab of toolTabs) {
@@ -1127,6 +1278,8 @@ function selectTool(next) {
   for (const card of form.querySelectorAll("[data-tool-panel]")) card.hidden = card.dataset.toolPanel !== next;
   if (next !== "upscale") setMaskEditing(false);
   updateControls();
+  const selected = imageQueue.focused;
+  if (resume && next === "upscale" && selected && selected.image === uploadedImage) restoreJob(selected);
 }
 
 async function runDeblur() {

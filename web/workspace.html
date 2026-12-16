@@ -4,9 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${title}</title>
-  <link rel="stylesheet" href="/assets/style.css?v=17">
+  <link rel="stylesheet" href="/assets/style.css?v=18">
   <script defer src="/assets/components.js?v=16"></script>
-  <script defer src="/assets/workbench.js"></script>
+  <script defer src="/assets/workbench.js?v=2"></script>
+  <script defer src="/assets/queue.js"></script>
   <script defer src="/assets/models-button.js?v=2"></script>
 ${scripts}
 </head>
@@ -29,7 +30,18 @@ ${actions}
     </div>
   </header>
   <main class="workbench" id="tool-workspace" ${main_role}>
-    <form class="settings" id="settings" aria-labelledby="settings-title">
+    <div class="settings">
+      <section id="image-queue" aria-labelledby="queue-title" hidden>
+        <div class="queue-head">
+          <h2 id="queue-title">Image queue</h2>
+          <span id="queue-count" role="status"></span>
+          <button type="button" class="btn btn--ghost" id="queue-new" hidden><i data-icon="plus"></i>New image</button>
+          <button type="button" class="btn btn--ghost btn--icon" id="queue-refresh" aria-label="Refresh queue" title="Refresh queue"><i data-icon="refresh"></i></button>
+        </div>
+        <p id="queue-notice" role="status"></p>
+        <ul id="queue-list"></ul>
+      </section>
+    <form id="settings" aria-labelledby="settings-title">
       <h2 id="settings-title" class="visually-hidden">Settings</h2>
       <div class="fields">
         <section class="card">
@@ -48,6 +60,7 @@ ${fields}
         <button class="primary" type="submit" id="run" disabled>${submit_label}</button>
       </div>
     </form>
+    </div>
 
     <section class="preview" aria-labelledby="preview-title">
       <h2 id="preview-title" class="visually-hidden">Preview</h2>

@@ -1,0 +1,106 @@
+# Build a per-user Windows x64 bootstrapper. All generated files stay in .install/build and dist.
+[CmdletBinding()]
+param([switch]$Test)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+$build = Join-Path $root '.install\build'
+$dist = Join-Path $root 'dist'
+$csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+New-Item -ItemType Directory -Force $build, $dist | Out-Null
+if (-not (Test-Path -LiteralPath $csc)) { throw 'Install .NET Framework 4.8 on x64 Windows.' }
+
+function Build-Executable($file, $sources, $flags) {
+    & $csc /nologo /target:exe /platform:x64 /optimize+ /codepage:65001 "/out:$file" @flags @sources
+    if ($LASTEXITCODE) { throw "Compilation failed for $file" }
+}
+
+# Check the build PC before downloading the SDK or producing a release.
+$hardware = Join-Path $PSScriptRoot 'shared\Hardware.cs'
+$probe = Join-Path $build 'HardwareCheck.exe'
+Build-Executable $probe @($hardware, "$PSScriptRoot\Probe.cs") @()
+& $probe
+if ($LASTEXITCODE) { throw 'CUDA preflight failed. Build stopped.' }
+if ($Test) {
+    $tests = @(Get-ChildItem "$PSScriptRoot\tests\Hardware*.cs" -File | ForEach-Object FullName)
+    if (-not $tests.Count) { throw 'Missing hardware tests' }
+    Build-Executable "$build\HardwareTests.exe" (@($hardware) + $tests) @()
+    foreach ($mode in '--live', '--hidden') {
+        & "$build\HardwareTests.exe" $mode
+        if ($LASTEXITCODE) { throw "Hardware gate tests failed ($mode)." }
+    }
+    & "$PSScriptRoot\runtime\Test-Provisioning.ps1"
+}
+
+$version = '1.0.2903.40'
+$sdkHash = 'EF128016DD1E51C59178C827ED5B8AA3322C57AFA8675D930F8109505542AD74'
+$sdkZip = "$build\webview2.zip"
+if (-not (Test-Path $sdkZip) -or (Get-FileHash $sdkZip).Hash -ne $sdkHash) {
+    & curl.exe -fsSL --retry 3 --proto '=https' -o "$sdkZip.part" "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg"
+    if ($LASTEXITCODE -or (Get-FileHash "$sdkZip.part").Hash -ne $sdkHash) { throw 'Unable to verify Microsoft WebView2 SDK.' }
+    Move-Item -LiteralPath "$sdkZip.part" -Destination $sdkZip -Force
+}
+
+$sdk = "$build\webview2"
+Expand-Archive -LiteralPath $sdkZip -DestinationPath $sdk -Force
+$common = @(Get-ChildItem "$PSScriptRoot\shared\*.cs" -File | ForEach-Object FullName)
+$icon = "$build\Xync.ico"
+Build-Executable "$build\IconBuilder.exe" @("$PSScriptRoot\Icon.cs") @('/r:System.Drawing.dll')
+& "$build\IconBuilder.exe" $icon
+if ($LASTEXITCODE) { throw 'Icon generation failed.' }
+$flags = @('/target:winexe', "/win32icon:$icon", "/win32manifest:$PSScriptRoot\app.manifest",
+           '/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll')
+$webview = @("$sdk\lib\net462\Microsoft.Web.WebView2.Core.dll", "$sdk\lib\net462\Microsoft.Web.WebView2.WinForms.dll")
+$desktop = @(Get-ChildItem "$PSScriptRoot\desktop\*.cs" -File | ForEach-Object FullName)
+$hostExe = "$build\Xync Upscale.exe"
+Build-Executable $hostExe ($common + $desktop) ($flags + @($webview | ForEach-Object { "/r:$_" }))
+
+# Allowlist deployment files. Do not copy model caches, logs, user images or unrelated repository files.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$payload = "$build\payload.zip"
+$stream = [IO.File]::Create($payload)
+function Add-PayloadFile($source, $name) {
+    [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $source, $name.Replace('\','/')) | Out-Null
+}
+try {
+    $archive = New-Object IO.Compression.ZipArchive($stream, [IO.Compression.ZipArchiveMode]::Create)
+    foreach ($file in @('deblur.py','image_exports.py','modelhub.py','photo_edits.py','previews.py','quick_tunnel.py',
+            'rsfnet.py','server.py','video_studio.py','workspace.py','install.ps1','install-avif.ps1','install-hash.ps1','models.json',
+            'video-models.json','comfy_nodes\xync_deblur\__init__.py','README.md')) {
+        Add-PayloadFile "$root\$file" $file
+    }
+    foreach ($dir in 'web','workflows') {
+        Get-ChildItem "$root\$dir" -File | Where-Object Extension -in '.js','.css','.html','.json' | ForEach-Object {
+            Add-PayloadFile $_.FullName "$dir\$($_.Name)"
+        }
+    }
+    foreach ($file in ($webview + @($hostExe,"$sdk\runtimes\win-x64\native\WebView2Loader.dll"))) {
+        Add-PayloadFile $file (Split-Path $file -Leaf)
+    }
+    foreach ($file in 'LICENSE.txt','NOTICE.txt') { Add-PayloadFile "$sdk\$file" "WebView2-$file" }
+    foreach ($file in 'WebView.ps1','Uninstall.ps1') { Add-PayloadFile "$PSScriptRoot\setup\$file" $file }
+    Add-PayloadFile "$PSScriptRoot\README.md" "windows\README.md"
+} finally {
+    if ($archive) { $archive.Dispose() }
+    $stream.Dispose()
+}
+
+$setup = @(Get-ChildItem "$PSScriptRoot\setup\*.cs" -File | ForEach-Object FullName)
+$installer = "$dist\Xync-Upscale-Setup-x64.exe"
+Build-Executable $installer ($common + $setup + "$PSScriptRoot\desktop\ChildJob.cs") ($flags + @(
+    '/define:SETUP', '/r:Microsoft.CSharp.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', "/resource:$payload,payload"))
+$hash = (Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant()
+"$hash  $(Split-Path $installer -Leaf)" | Set-Content -LiteralPath "$installer.sha256" -Encoding ASCII
+Write-Host "Built $installer ($hash)"
+if ($Test) {
+    $target = Join-Path $build ("negative-" + [guid]::NewGuid().ToString('N') + "\Xync Upscale")
+    $start = New-Object Diagnostics.ProcessStartInfo
+    $start.FileName = $installer
+    $start.Arguments = '--quiet "--dir=' + $target + '"'
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.EnvironmentVariables['CUDA_VISIBLE_DEVICES'] = '-1'
+    $check = [Diagnostics.Process]::Start($start)
+    $check.WaitForExit()
+    if ($check.ExitCode -ne 2 -or (Test-Path -LiteralPath $target)) { throw 'Negative setup test failed.' }
+    Write-Host 'PASS Installer refused the GPU-masked process without writing an installation.'
+}

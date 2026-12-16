@@ -1,5 +1,6 @@
 import asyncio
 from collections import deque
+from dataclasses import dataclass
 import io
 import json
 import logging
@@ -30,11 +31,18 @@ from video_studio import VideoStudio
 from workspace import workspace_page
 
 COMFY = Path(sys.executable).resolve().parents[1]
-PORT = 8012
-ENGINE_PORT = 8191
+DESKTOP_INSTANCE = os.environ.get("XYNC_INSTANCE")
+GPU_SM = int(os.environ.get("XYNC_COMPUTE_CAPABILITY", "80")) if DESKTOP_INSTANCE else 80
+PORT = int(os.environ["XYNC_PORT"]) if DESKTOP_INSTANCE else 8012
+ENGINE_PORT = int(os.environ["XYNC_ENGINE_PORT"]) if DESKTOP_INSTANCE else 8191
 URL = f"http://127.0.0.1:{PORT}"
 UPSTREAM = f"http://127.0.0.1:{ENGINE_PORT}"
 MODEL = "kandinsky-imagesr-2.0-bf16.safetensors"
+INT8_MODEL = "kandinsky-imagesr-2.0-int8-convrot.safetensors"
+INT8_PATH = COMFY / "ComfyUI" / "models" / "diffusion_models" / INT8_MODEL
+SETUP = "Xync Upscale Setup" if DESKTOP_INSTANCE else "Install.bat"
+ADD_DEBLUR = ("Run Xync Upscale Setup and select DeMoE deblur." if DESKTOP_INSTANCE
+              else "Run Install.bat -IncludeDeMoE to enable Deblur.")
 VAE = "ae.safetensors"
 LOADER = "KandinskyImageSR2Loader"
 UPSCALE = "KandinskyImageSR2Upscale"
@@ -59,6 +67,9 @@ RETOUCH_MODEL = ROOT / ".runtime" / "models" / "RSFNet_map_fivek_zas.pth"
 ANALYTICS = ROOT / "analytics.jsonl"
 INPUT_NAME = re.compile(r"[0-9a-f]{32}\.(jpg|png|webp)")
 PAGE_SIZE = 24
+QUEUE_PER_CLIENT = 32
+QUEUE_TOTAL = 512
+QUEUE_ACTIVE = {"queued", "running"}
 THUMBNAIL_PIXELS = 64_000_000
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; "
@@ -97,8 +108,13 @@ async def trusted_requests(request, handler):
 
 async def secure_response(request, response):
     response.headers.update(SECURITY_HEADERS)
+    if DESKTOP_INSTANCE and request.path == "/status":
+        response.headers["X-Xync-Instance"] = DESKTOP_INSTANCE
+        response.headers["Cache-Control"] = "no-store"
     tunnel = request.app.get(TUNNEL)
-    if tunnel and tunnel.receives(request):
+    if request.path == "/queue" or request.path.startswith(("/queue/", "/jobs/")):
+        response.headers["Cache-Control"] = "private, no-store"
+    elif tunnel and tunnel.receives(request):
         response.headers["Cache-Control"] = "no-store"
     elif request.path in ("/", "/video") or request.path.startswith("/assets/"):
         # Always revalidate the app's own files so an update never shows a stale page or script.
@@ -152,8 +168,8 @@ async def status(request):
     gpu = next((device for device in stats["devices"] if device["type"] == "cuda"), None)
     if gpu is None:
         return web.json_response({"ready": False, "message": "Local acceleration unavailable. See comfy.log."})
-    message = "Setup files are missing. See README.md." if missing else "Engine ready"
-    return web.json_response({"ready": not missing, "message": message})
+    message = f"Setup files are missing. Run {SETUP}." if missing else "Engine ready"
+    return web.json_response({"ready": not missing, "message": message, "int8": GPU_SM >= 75 and INT8_PATH.is_file()})
 
 
 def store_upload(data):
@@ -240,16 +256,17 @@ def job_settings(payload, options):
         return value
 
     settings = {
+        "checkpoint": choice("checkpoint", "bf16", ("bf16", "int8") if GPU_SM >= 75 and INT8_PATH.is_file() else ("bf16",)),
         "factor": choice("factor", "2", ("1", "2", "4")),
         "creativity": number("creativity", 4, 0, 8),
         "overlap": number("overlap", .25, 0, .75, integer=False),
         "tile_batch_size": number("tile_batch_size", 1, 1, 8),
         # Best-quality defaults; the UI no longer sends engine settings.
         "decode": choice("decode", "exact_stock_pixel_blend", options["decode"]),
-        "precision": choice("precision", "bfloat16", options["precision"]),
+        "precision": choice("precision", "auto" if GPU_SM < 80 else "bfloat16", options["precision"]),
         "attention": choice("attention", "default", options["attention"]),
         "timestep": choice("timestep", "auto", options["timestep"]),
-        "exact_mode": choice("exact_mode", False, (False, True)),
+        "exact_mode": choice("exact_mode", GPU_SM < 75, (False, True)),
     }
     if type(settings["exact_mode"]) is not bool:
         raise web.HTTPBadRequest(text="Invalid exact mode.")
@@ -259,7 +276,7 @@ def job_settings(payload, options):
     order = choice("deblur_order", "off", ("off", "before", "after"))
     if order != "off":
         if not deblur.available():
-            raise web.HTTPServiceUnavailable(text="Run Install.bat -IncludeDeMoE to enable Deblur.")
+            raise web.HTTPServiceUnavailable(text=ADD_DEBLUR)
         settings["deblur_order"] = order
         settings["deblur_mode"] = choice("deblur_mode", "auto", ("auto", *deblur.MODES))
     mask = payload.get("mask")
@@ -286,7 +303,8 @@ def workflow(image, settings):
     graph = {
         "1": {"class_type": "LoadImage", "inputs": {"image": image}},
         "2": {"class_type": LOADER, "inputs": {
-            "model_name": MODEL, "compute_dtype": settings["precision"],
+            "model_name": INT8_MODEL if settings.get("checkpoint") == "int8" else MODEL,
+            "compute_dtype": settings["precision"],
             "fast_gelu_fusion": False, "exact_mode": settings["exact_mode"]}},
         "3": {"class_type": "VAELoader", "inputs": {"vae_name": VAE}},
         "4": {"class_type": MASKED if masked else UPSCALE, "inputs": inputs},
@@ -341,6 +359,7 @@ def check_mask_aspect(source, mask):
 
 
 async def submit(request):
+    client = queue_client(request, optional=True)
     if request.content_type != "application/json":
         raise web.HTTPUnsupportedMediaType(text="Expected JSON settings.")
     if request.content_length is None or request.content_length > 16384:
@@ -372,10 +391,28 @@ async def submit(request):
         if "mask" in settings:
             check_mask_aspect(source, INPUT / settings["mask"])
         graph = workflow(image, settings)
-        result = await comfy(request, "/prompt", {
+        prompt = {
             "prompt": graph,
             "extra_data": {"extra_pnginfo": {"upscale_studio": {"notes": notes.strip(), "source_name": source_name}}},
-        })
+        }
+        if client:
+            # Keep ownership at the server, even if the submitting page navigates
+            # away before receiving its prompt id. Never put the key in PNG metadata.
+            state = request.app[STATE]
+            async with state.setdefault("submit_lock", asyncio.Lock()):
+                records = state.setdefault("image_queue", {})
+                await make_queue_room(request, records, client)
+                result = await comfy(request, "/prompt", prompt)
+                prompt_id = result["prompt_id"]
+                records[prompt_id] = QueueItem(client, {
+                    "id": prompt_id, "created": int(time.time() * 1000), "started": None,
+                    "state": "queued", "ahead": 0, "cancel_requested": False,
+                    "source_name": source_name, "image": image, "source_size": [width, height],
+                    "notes": notes.strip(), **{key: settings.get(key) for key in
+                        ("factor", "checkpoint", "creativity", "chroma_denoise", "deblur_order", "deblur_mode")},
+                })
+        else:
+            result = await comfy(request, "/prompt", prompt)
     except (ClientError, TimeoutError):
         raise web.HTTPServiceUnavailable(text="Could not reach ComfyUI. See comfy.log.")
     track_start(request, result["prompt_id"], kind="upscale", factor=settings["factor"],
@@ -383,48 +420,77 @@ async def submit(request):
     return web.json_response({"id": result["prompt_id"]})
 
 
+@dataclass
+class QueueItem:
+    client: str
+    data: dict
+    missing_since: float | None = None
+
+    @property
+    def active(self):
+        return self.data["state"] in QUEUE_ACTIVE
+
+
+def queue_client(request, optional=False):
+    client = request.headers.get("X-Xync-Client")
+    if client is None and optional:
+        return None
+    if not client or not re.fullmatch(r"[a-f0-9]{32}", client):
+        raise web.HTTPBadRequest(text="Missing or invalid queue key.")
+    return client
+
+
+def queue_item(request, optional=False):
+    prompt_id = request.match_info["id"]
+    if not re.fullmatch(r"[0-9a-f-]{36}", prompt_id):
+        raise web.HTTPNotFound()
+    item = request.app[STATE].get("image_queue", {}).get(prompt_id)
+    if item is None and optional:
+        return None  # Older API clients and background removal don't register a queue.
+    if not item or item.client != queue_client(request):
+        raise web.HTTPNotFound()
+    return item
+
+
+async def make_queue_room(request, records, client):
+    # Prefer the client's oldest completed entry. A tab may have gone away
+    # without polling, so confirm stale entries against the engine if necessary.
+    candidates = [job for job in records.values() if job.client == client]
+    if len(candidates) < QUEUE_PER_CLIENT:
+        if len(records) < QUEUE_TOTAL:
+            return
+        candidates = records.values()
+    oldest = next((job for job in candidates if not job.active), None)
+    if oldest is None:
+        queue = await comfy(request, "/queue")
+        active = {entry[1] for key in ("queue_running", "queue_pending") for entry in queue[key]}
+        oldest = next((job for job in candidates if job.data["id"] not in active), None)
+        if oldest is None:
+            raise web.HTTPTooManyRequests(text="The queue is full. Wait for a job to finish.")
+    prompt_id = oldest.data["id"]
+    records.pop(prompt_id, None)
+    request.app[STATE].get("jobs", {}).pop(prompt_id, None)
+
+
 def queue_position(queue, prompt_id):
-    """Number of jobs ahead of prompt_id, or 0 when it is running or no longer queued.
+    """Number of jobs ahead of a pending prompt, or None if it is not pending.
 
     Queue items are [number, prompt_id, ...]; ComfyUI runs the lowest number first.
     Only a count is returned, never other people's jobs.
     """
     running = queue.get("queue_running", [])
-    if any(item[1] == prompt_id for item in running):
-        return 0
     pending = queue.get("queue_pending", [])
     mine = next((item[0] for item in pending if item[1] == prompt_id), None)
     if mine is None:
-        return 0
+        return None
     return len(running) + sum(1 for item in pending if item[0] < mine)
 
 
-async def job(request):
-    prompt_id = request.match_info["id"]
-    if not re.fullmatch(r"[0-9a-f-]{36}", prompt_id):
-        raise web.HTTPNotFound()
-    try:
-        history = await comfy(request, "/history/" + prompt_id)
-    except (ClientError, TimeoutError):
-        raise web.HTTPServiceUnavailable(text="ComfyUI disconnected. See comfy.log.")
-    entry = history.get(prompt_id)
-    if entry is None:
-        try:
-            queue = await comfy(request, "/queue")
-        except (ClientError, TimeoutError):
-            raise web.HTTPServiceUnavailable(text="ComfyUI disconnected. See comfy.log.")
-        ahead = queue_position(queue, prompt_id)
-        if prompt_id in request.app[STATE].get("cancel_requests", ()) and not any(
-                item[1] == prompt_id for key in ("queue_running", "queue_pending") for item in queue.get(key, ())):
-            track_finish(request, prompt_id, "cancelled", None)
-            return web.json_response({"state": "cancelled"})
-        if ahead:
-            return web.json_response({"state": "queued", "ahead": ahead})
-        return web.json_response({"state": "running"})
+def job_result(request, prompt_id, entry):
     details = entry["status"]
     if any(event == "execution_interrupted" for event, _ in details.get("messages", [])):
         track_finish(request, prompt_id, "cancelled", entry)
-        return web.json_response({"state": "cancelled", "message": "Upscale cancelled."})
+        return {"state": "cancelled", "message": "Upscale cancelled."}
     if details["status_str"] == "error":
         failure = next((data for event, data in details["messages"] if event == "execution_error"), {})
         error = failure.get("exception_message", "ComfyUI stopped the upscale.")
@@ -435,26 +501,131 @@ async def job(request):
             message = ("Deblur ran out of graphics memory. Try Deblur Before upscale or use a lower scale."
                        if out_of_memory else "Deblur failed during upscale. See comfy.log.")
         track_finish(request, prompt_id, "failed", entry, error="out_of_memory" if out_of_memory else "error")
-        return web.json_response({"state": "failed", "message": message})
+        return {"state": "failed", "message": message}
     images = entry["outputs"].get("5", {}).get("images", [])
     if not images:
         track_finish(request, prompt_id, "failed", entry, error="no_image")
-        return web.json_response({"state": "failed", "message": "ComfyUI returned no image."})
+        return {"state": "failed", "message": "ComfyUI returned no image."}
     filename = images[0]["filename"]
     path = local_file(OUTPUT, filename, ASSET_NAME) or local_file(OUTPUT, filename, CUTOUT_NAME)
     if path is None:
         raise web.HTTPNotFound()
     track_finish(request, prompt_id, "complete", entry, output=path)
     width, height = image_size(path)
-    return web.json_response({"state": "complete", "name": filename, "url": "/library/" + filename,
-                              "width": width, "height": height})
+    return {"state": "complete", "name": filename, "url": "/library/" + filename,
+            "width": width, "height": height}
+
+
+async def job_update(request, prompt_id, queue, item=None):
+    # Read the queue *before* history. A prompt finishing between the two
+    # snapshots should never be mistaken for a cancelled/vanished prompt.
+    if any(row[1] == prompt_id for row in queue["queue_running"]):
+        return {"state": "running", "ahead": 0}
+    ahead = queue_position(queue, prompt_id)
+    if ahead is not None:
+        return {"state": "queued", "ahead": ahead}
+    history = await comfy(request, "/history/" + prompt_id)
+    if prompt_id in history:
+        return job_result(request, prompt_id, history[prompt_id])
+    if (item and item.data["cancel_requested"]) or prompt_id in request.app[STATE].get("cancel_requests", ()):
+        track_finish(request, prompt_id, "cancelled", None)
+        return {"state": "cancelled"}
+    if not item:
+        return {"state": "running"}
+    # Allow a brief publication gap. A successfully queried engine with no
+    # queue or history entry must not show a permanent "running" indicator.
+    now = time.monotonic()
+    if item.missing_since is None:
+        item.missing_since = now
+    if now - item.missing_since < 15:
+        return None
+    track_finish(request, prompt_id, "failed", None, error="evicted")
+    return {"state": "failed", "message": "The engine no longer lists this job. Check History for the result."}
+
+
+async def refresh_queue(request, items):
+    state = request.app[STATE]
+    async with state.setdefault("queue_refresh", asyncio.Lock()):
+        pending = [item for item in items if item.active]
+        if not pending:
+            return
+        engine = state.get("engine")
+        if engine is not None and engine.poll() is not None:
+            for item in pending:
+                track_finish(request, item.data["id"], "failed", None, error="engine_stopped")
+                item.data.update(state="failed", ahead=0, cancel_requested=False,
+                                 message="The engine stopped. Check History or restart Xync.")
+            return
+        try:
+            queue = await comfy(request, "/queue")
+            for item in pending:
+                try:
+                    update = await job_update(request, item.data["id"], queue, item)
+                except web.HTTPNotFound:
+                    track_finish(request, item.data["id"], "failed", None, error="result_removed")
+                    update = {"state": "failed", "message": "This result was removed from History."}
+                if update:
+                    item.missing_since = None
+                    if update["state"] == "running" and item.data["started"] is None:
+                        item.data["started"] = int(time.time() * 1000)
+                    if update["state"] not in QUEUE_ACTIVE:
+                        item.data.update(ahead=0, cancel_requested=False)
+                    item.data.update(update)
+        except (ClientError, TimeoutError):
+            raise web.HTTPServiceUnavailable(text="ComfyUI disconnected. See comfy.log.")
+
+
+async def image_queue(request):
+    owner = queue_client(request)
+    records = request.app[STATE].get("image_queue", {})
+    items = [item for item in reversed(records.values()) if item.client == owner]
+    await refresh_queue(request, items)
+    return web.json_response({"jobs": [item.data for item in items if item.data["id"] in records]})
+
+
+async def queue_source(request):
+    item = queue_item(request)
+    path = local_file(INPUT, item.data["image"], INPUT_NAME)
+    if path is None:
+        raise web.HTTPNotFound()
+    if request.match_info["kind"] == "source":
+        return web.FileResponse(path)
+    try:
+        async with request.app[STATE]["thumbnails"]:
+            data = await asyncio.to_thread(previews.thumbnail, path, path.stat().st_mtime_ns)
+    except (OSError, previews.pyvips.Error):
+        raise web.HTTPNotFound(text="Could not read the image preview.")
+    return web.Response(body=data, content_type="image/webp")
+
+
+async def dismiss_job(request):
+    item = queue_item(request)
+    if item.active:
+        raise web.HTTPConflict(text="Cancel the job before dismissing it.")
+    request.app[STATE]["image_queue"].pop(request.match_info["id"])
+    return web.json_response({"dismissed": True})
+
+
+async def job(request):
+    item = queue_item(request, optional=True)
+    if item:
+        await refresh_queue(request, [item])
+        return web.json_response(item.data)
+    try:
+        queue = await comfy(request, "/queue")
+        return web.json_response(await job_update(request, request.match_info["id"], queue))
+    except (ClientError, TimeoutError):
+        raise web.HTTPServiceUnavailable(text="ComfyUI disconnected. See comfy.log.")
 
 
 async def cancel(request):
+    item = queue_item(request, optional=True)
     prompt_id = request.match_info["id"]
-    if not re.fullmatch(r"[0-9a-f-]{36}", prompt_id):
-        raise web.HTTPNotFound()
+    if item and not item.active:
+        return web.json_response(item.data)
     await cancel_prompt(request, prompt_id)
+    if item and item.active:
+        item.data["cancel_requested"] = True
     # A dequeued job never enters ComfyUI history. Poll queue membership to confirm completion.
     request.app[STATE].setdefault("cancel_requests", deque(maxlen=256)).append(prompt_id)
     return web.json_response({"state": "cancelling"})
@@ -772,7 +943,7 @@ async def export_asset(request):
     return request.app[EXPORTS].start(path, fmt, sizes[fmt], mode)
 
 
-def remove_asset(path):
+def remove_asset(path, active_sources=()):
     """Permanently delete an upscale, its background-removed copies, and its source if nothing else uses it."""
     previews.decoded.cache_clear()  # release the in-memory copy before deleting its file
     info = asset_info(path)
@@ -784,10 +955,14 @@ def remove_asset(path):
             (previews.THUMBNAILS / (target.name + ".webp")).unlink(missing_ok=True)
         except OSError:
             pass
-    if source:
+    if source and source not in active_sources:
         others = (local_file(OUTPUT, p.name, ASSET_NAME) for p in OUTPUT.iterdir())
         if not any(other and (item := asset_info(other)) and item["source"] == source for other in others):
             (INPUT / source).unlink(missing_ok=True)
+            try:
+                (previews.THUMBNAILS / (source + ".webp")).unlink(missing_ok=True)
+            except OSError:
+                pass
     previews.thumbnail.cache_clear()
     previews.overview.cache_clear()
     return [target.name for target in targets]
@@ -798,8 +973,14 @@ async def delete_asset(request):
     if path is None:
         raise web.HTTPNotFound()
     try:
-        async with request.app[STATE]["photo_lock"]:
-            removed = await asyncio.to_thread(remove_asset, path)
+        state = request.app[STATE]
+        async with state["photo_lock"], state.setdefault("submit_lock", asyncio.Lock()):
+            records = state.get("image_queue", {})
+            active_sources = {job.data["image"] for job in records.values() if job.active}
+            removed = await asyncio.to_thread(remove_asset, path, active_sources)
+            for prompt_id, item in list(records.items()):
+                if item.data.get("name") in removed:
+                    del records[prompt_id]
     except OSError:
         raise web.HTTPConflict(text="The file is in use. Try again in a moment.")
     return web.json_response({"deleted": removed})
@@ -876,7 +1057,7 @@ async def deblur_request(request):
     if not isinstance(payload, dict) or payload.get("mode") not in ("auto", *deblur.MODES):
         raise web.HTTPBadRequest(text="Choose a valid blur type.")
     if not deblur.available():
-        raise web.HTTPServiceUnavailable(text="Run Install.bat -IncludeDeMoE to enable Deblur.")
+        raise web.HTTPServiceUnavailable(text=ADD_DEBLUR)
     input_file = "image" in payload
     source_name = payload.get("source_name", "")
     if not isinstance(source_name, str):
@@ -908,7 +1089,7 @@ async def deblur_example(request):
         raise web.HTTPNotFound()
     path = deblur.DIRECTORY / (mode + ".png")
     if not path.is_file():
-        raise web.HTTPNotFound(text="Run Install.bat -IncludeDeMoE to install the sample photos.")
+        raise web.HTTPNotFound(text=ADD_DEBLUR)
     return web.FileResponse(path)
 
 
@@ -935,7 +1116,7 @@ async def photo(request):
     if type(color_intensity) is not int or not 0 <= color_intensity <= 150:
         raise web.HTTPBadRequest(text="Color intensity must be between 0 and 150.")
     if mode == "colorized" and color_intensity and not COLOR_MODEL.is_file():
-        raise web.HTTPServiceUnavailable(text="DDColor is missing. Run Install.bat to enable colorization.")
+        raise web.HTTPServiceUnavailable(text=f"DDColor is missing. Run {SETUP} to enable colorization.")
     strength = payload.get("strength", 0)
     if type(strength) is not int or not 0 <= strength <= 100:
         raise web.HTTPBadRequest(text="Invalid RSFNet strength.")
@@ -943,9 +1124,10 @@ async def photo(request):
     if type(face_color) is not int or not 0 <= face_color <= 100:
         raise web.HTTPBadRequest(text="Invalid face color strength.")
     if face_color and (mode == "retouch" or (mode == "colorized" and color_intensity)) and not FACE_MODEL.is_file():
-        raise web.HTTPServiceUnavailable(text="Run Install.bat for face color correction, or set Face color to 0%.")
+        raise web.HTTPServiceUnavailable(text=f"Run {SETUP} for face color correction, or set Face color to 0%.")
     if (mode == "regions" or (mode == "retouch" and strength)) and not RETOUCH_MODEL.is_file():
-        raise web.HTTPServiceUnavailable(text="Run Install.bat -IncludeRSFNet to enable automatic retouch.")
+        raise web.HTTPServiceUnavailable(text="Run Xync Upscale Setup and select RSFNet retouch." if DESKTOP_INSTANCE
+                                         else "Run Install.bat -IncludeRSFNet to enable automatic retouch.")
     async with request.app[STATE]["photo_lock"]:
         path = local_file(OUTPUT, request.match_info["name"], ASSET_NAME)
         if path is None:
@@ -964,7 +1146,7 @@ async def photo(request):
         except ValueError as error:
             raise web.HTTPBadRequest(text=str(error))
         except ImportError:
-            raise web.HTTPServiceUnavailable(text="Photo editing dependencies are missing. Run Install.bat.")
+            raise web.HTTPServiceUnavailable(text=f"Photo editing dependencies are missing. Run {SETUP}.")
         except Exception:
             logging.exception("Photo edit failed")
             raise web.HTTPInternalServerError(text="Could not process this photo. See server.err.log.")
@@ -993,7 +1175,7 @@ def background_parent(source, name):
 
 async def cutout(request):
     if not (COMFY / "ComfyUI" / "models" / "background_removal" / BG_MODEL).is_file():
-        raise web.HTTPServiceUnavailable(text="Background removal model is missing. Run Install.bat.")
+        raise web.HTTPServiceUnavailable(text=f"Background removal model is missing. Run {SETUP}.")
     if "name" in request.match_info:
         path = local_file(OUTPUT, request.match_info["name"], ASSET_NAME)
         if path is None:
@@ -1077,7 +1259,8 @@ async def models_download(request):
 
 
 async def index(request):
-    return web.Response(text=workspace_page(video=request.path == "/video"), content_type="text/html")
+    return web.Response(text=workspace_page(video=request.path == "/video", desktop=bool(DESKTOP_INSTANCE)),
+                        content_type="text/html")
 
 
 def create_app(tunnel=None):
@@ -1087,6 +1270,8 @@ def create_app(tunnel=None):
     app.on_response_prepare.append(secure_response)
     app.add_routes([web.get("/", index), web.get("/video", index), web.get("/status", status), web.post("/upload", upload),
                     web.post("/mask", upload_mask), web.post("/jobs", submit), web.get("/jobs/{id}", job), web.post("/jobs/{id}/cancel", cancel),
+                    web.get("/queue", image_queue), web.get("/queue/{id}/{kind:source|thumbnail}", queue_source),
+                    web.delete("/queue/{id}", dismiss_job),
                     web.get("/library", library), web.get("/library/{name}", asset_file),
                     web.get("/library/{name}/{kind:source|source-preview|thumbnail|preview}", asset_file),
                     web.get("/library/{name}/export", export_asset, allow_head=False),
@@ -1117,7 +1302,7 @@ async def run():
     node_paths.write_text(json.dumps({"xync": {"custom_nodes": str(ROOT / "comfy_nodes")}}), encoding="utf-8")
 
     tunnel = (QuickTunnel(login=os.environ.get("UPSCALE_TUNNEL_LOGIN") != "0")
-              if os.environ.get("UPSCALE_QUICK_TUNNEL") == "1" else None)
+              if not DESKTOP_INSTANCE and os.environ.get("UPSCALE_QUICK_TUNNEL") == "1" else None)
     app = create_app(tunnel)
     async with ClientSession(timeout=ClientTimeout(total=15), trust_env=False) as http:
         state = app[STATE] = {"http": http, "thumbnails": asyncio.Semaphore(2), "photo_lock": asyncio.Lock()}
@@ -1146,13 +1331,14 @@ async def run():
                      "--user-directory", str(ROOT / ".runtime" / "user"),
                      "--temp-directory", str(ROOT / ".runtime" / "temp")],
                     cwd=COMFY, env={**os.environ, "AIOHTTP_NOSENDFILE": "1"},
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
             print(f"Xync-image-upscale is running at {URL}. Press Ctrl+C to stop.", flush=True)
             if tunnel:
                 await web.TCPSite(runner, "127.0.0.1", 0).start()
                 tunnel.port = next(port for _, port in runner.addresses if port != PORT)
                 tunnel_task = asyncio.create_task(tunnel.run(ROOT / ".runtime" / "cloudflared.log"))
-            if os.environ.get("UPSCALE_SKIP_BROWSER") != "1":
+            if not DESKTOP_INSTANCE and os.environ.get("UPSCALE_SKIP_BROWSER") != "1":
                 await asyncio.to_thread(webbrowser.open_new, URL)
             # Runs until Ctrl+C or POST /shutdown (Stop Server.bat or the app's Stop button).
             state["stop"] = asyncio.Event()

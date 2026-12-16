@@ -1,0 +1,24 @@
+# Xync Upscale v1.0.1
+
+**[Download the Windows x64 installer](https://github.com/dexterR35/xync-image-upscale/releases/download/v1.0.1/Xync-Upscale-Setup-x64.exe)** · [SHA-256 checksum](https://github.com/dexterR35/xync-image-upscale/releases/download/v1.0.1/Xync-Upscale-Setup-x64.exe.sha256)
+
+## What's new
+
+- Run Xync in its own Windows window. Setup adds Start menu and desktop shortcuts, installs a private Python and ComfyUI runtime, and checks for Microsoft WebView2 and Visual C++.
+- Setup tests the NVIDIA GPU and driver before installing. It chooses CUDA 12.6 for the GTX 1080 and 1080 Ti, CUDA 13.0 for RTX 50 series cards, and a compatible build for GPUs in between. Setup stops if it cannot use CUDA.
+- Resume interrupted downloads by running setup again in the same folder. Setup verifies model checksums and lets you add optional video, INT8, deblur and retouch models.
+- Track an upscale in the **Image queue** while you switch between Image and Video. Returning or reloading restores the thumbnail, filename, scale and status. Select a finished job to reopen its comparison or **New image** to queue another.
+
+## Install
+
+1. Download and run **Xync-Upscale-Setup-x64.exe**. Windows may show an unknown publisher warning because this build is unsigned.
+2. Select your optional models, then click **Install**. The first download needs internet access and includes about 11–12 GB for the standard image tools.
+3. Open **Xync Upscale** from Start. Leave the app open until your jobs finish. Closing it stops unfinished work.
+
+Use Windows 10 or 11 x64 with .NET Framework 4.8 and a current NVIDIA driver. Allow 18 GB of free space for image tools or 34 GB with all options. We recommend 16 GB of RAM and 12 GB of VRAM. Smaller cards may run out of memory on large images. GTX 10 series cards use the standard image tools with video and INT8 disabled.
+
+## Update an existing installation
+
+Wait for the queue to finish and close Xync. Download the [latest Windows installer](https://github.com/dexterR35/xync-image-upscale/releases/latest/download/Xync-Upscale-Setup-x64.exe), run it and choose **Repair / update**. Setup keeps your saved images and reuses verified models. Updates are manual in v1.0.1.
+
+See the [Windows guide](https://github.com/dexterR35/xync-image-upscale/blob/v1.0.1/windows/README.md) for troubleshooting and optional model usage restrictions.

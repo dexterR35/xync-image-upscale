@@ -84,6 +84,8 @@ class VideoStudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all("FFmpeg" in reason for reason in missing["reasons"].values()))
 
     def test_hdr_graph_matches_gpu_frame_rate(self):
+        self.assertTrue(video.hdr_unsupported([{"name": "cuda:0 NVIDIA GeForce GTX 1080", "type": "cuda"}]))
+        self.assertFalse(video.hdr_unsupported([{"name": "cuda:0 NVIDIA GeForce RTX 5060 Ti", "type": "cuda"}]))
         for gpu, rate in [("RTX 3080 Ti", 1), ("RTX 4090", 2)]:
             preset = video.hdr_preset([{"name": "cuda:0 NVIDIA GeForce " + gpu, "type": "cuda"}])
             self.assertEqual(preset["fps_factor"], rate)

@@ -9,7 +9,7 @@ SLOTS = ("scripts", "tabs", "actions", "fields", "media", "canvas_extras", "expo
          "bottom_tools", "extra_zoom", "dialogs")
 
 
-def workspace_page(video=False):
+def workspace_page(video=False, desktop=False):
     if video:
         page = {
             "title": "Xync Video Upscale", "brand": " Video Upscale", "switch_url": "/", "switch_label": "Image tools",
@@ -26,7 +26,12 @@ def workspace_page(video=False):
             "accept": ".png,.jpg,.jpeg,.webp,.bmp,.avif", "source_formats": "PNG, JPEG, WebP, BMP or AVIF",
             "format_hint": "PNG, JPEG, WebP, BMP, AVIF · under 30 MB", "submit_label": "Upscale image",
         }
+    if desktop and not video:
+        page.update(title="Xync Upscale", brand=" Upscale")
     fragments = (WEB / ("video.html" if video else "index.html")).read_text(encoding="utf-8")
     page.update(dict.fromkeys(SLOTS, ""))
     page.update(PART.findall(fragments))
-    return Template((WEB / "workspace.html").read_text(encoding="utf-8")).substitute(page)
+    template = (WEB / "workspace.html").read_text(encoding="utf-8")
+    if desktop:
+        template = template.replace("<body>", "<body data-desktop>", 1)
+    return Template(template).substitute(page)

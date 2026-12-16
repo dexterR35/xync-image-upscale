@@ -28,7 +28,13 @@
 
 ---
 
-## 🚀 Quick start
+## Windows desktop app
+
+Open **`dist\Xync-Upscale-Setup-x64.exe`** from a Windows build. Setup checks CUDA first, then installs a private engine and verifies model downloads. Launch **Xync Upscale** from Start or the desktop. Closing its window stops the private engine. This app keeps its own history and does not open a public tunnel.
+
+See the [Windows setup and build guide](windows/README.md) for requirements, optional models, repair, logs, and the build command.
+
+## 🚀 Browser edition quick start
 
 1. Double-click **`Install.bat`** (first time only, takes a while: it downloads about 11 GB).
 2. Double-click **`Start Server.bat`**. The app opens in your browser at http://127.0.0.1:8012.
