@@ -8,9 +8,12 @@ import signal
 import socket
 import sys
 
+# Strict Metal inference, including when started with a shell fallback setting.
+os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "0"
+
 from aiohttp import web
 from mac.backend import create_app
-from mac.engine import MetalEngine
+from mac.engine import KandinskyEngine
 
 
 def secure(app, port):
@@ -73,15 +76,15 @@ async def serve(engine, root):
                 test.cancel()
                 await asyncio.gather(test, return_exceptions=True)
         finally:
+            await engine.close()
             await runner.cleanup()
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    engine = MetalEngine(Path(sys.executable).resolve().parent)
-    if sys.argv[1:] == ["--check-reference"]:
-        print("PASS model and native reference:", asyncio.run(engine.self_test("--reference")))
-    else:
-        directory = Path.home() / "Library/Application Support/Xync Upscale for Mac"
-        asyncio.run(serve(engine, directory))
+    if sys.argv[1:]:
+        from mac.worker import main
+        raise SystemExit(main(sys.argv[1]))
+    directory = Path.home() / "Library/Application Support/Xync Upscale for Mac"
+    asyncio.run(serve(KandinskyEngine(directory), directory))

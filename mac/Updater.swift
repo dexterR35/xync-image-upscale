@@ -48,7 +48,23 @@ struct MacVersion: Comparable, CustomStringConvertible {
 }
 
 // Never follow an arbitrary asset URL from the API. Only GitHub's HTTPS release CDN is eligible.
-private final class GitHubDownload: NSObject, URLSessionTaskDelegate {
+private final class GitHubDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    // Each request owns a session with a serial delegate queue. Only the delegate
+    // accesses the mutable transfer state until the completion callback resumes.
+    private let limit: Int
+    private let file: FileHandle?
+    private let result: CheckedContinuation<Data, Error>
+    private var received = 0
+    private var content = Data()
+    private var failure: Error?
+
+    private init(limit: Int, file: FileHandle?, result: CheckedContinuation<Data, Error>) {
+        self.limit = limit
+        self.file = file
+        self.result = result
+        super.init()
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -63,34 +79,80 @@ private final class GitHubDownload: NSObject, URLSessionTaskDelegate {
         completionHandler(request)
     }
 
-    static func get(_ url: URL, limit: Int) async throws -> Data {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 25
-        config.timeoutIntervalForResource = 180
-        config.httpShouldSetCookies = false
-        config.urlCredentialStorage = nil
-        let client = URLSession(configuration: config, delegate: GitHubDownload(), delegateQueue: nil)
-        defer { client.invalidateAndCancel() }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.setValue("Xync-Upscale-Mac", forHTTPHeaderField: "User-Agent")
-        let (bytes, response) = try await client.bytes(for: request)
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               response.expectedContentLength <= Int64(limit) else {
-            throw UpdateFailure("GitHub could not provide the requested update. Please try again later.")
+            failure = UpdateFailure("GitHub could not provide the requested update. Please try again later.")
+            completionHandler(.cancel)
+            return
         }
-        var content = Data()
-        content.reserveCapacity(min(limit, Int(max(0, response.expectedContentLength))))
-        for try await byte in bytes {
-            guard content.count < limit else { throw UpdateFailure("The update exceeded its size limit.") }
-            content.append(byte)
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard failure == nil else { return }
+        do {
+            guard data.count <= limit - received else {
+                throw UpdateFailure("The update exceeded its size limit.")
+            }
+            if let file { try file.write(contentsOf: data) }
+            else { content.append(data) }
+            received += data.count
+        } catch {
+            failure = error
+            dataTask.cancel()
         }
-        return content
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        session.finishTasksAndInvalidate()
+        if let problem = failure ?? error { result.resume(throwing: problem) }
+        else { result.resume(returning: content) }
+    }
+
+    static func get(_ url: URL, limit: Int, to destination: URL? = nil) async throws -> Data {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 25
+        config.timeoutIntervalForResource = destination == nil ? 90 : 1800
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("Xync-Upscale-Mac", forHTTPHeaderField: "User-Agent")
+        let output = try destination.map { path -> FileHandle in
+            try Data().write(to: path, options: .withoutOverwriting)
+            return try FileHandle(forWritingTo: path)
+        }
+        do {
+            let data: Data = try await withCheckedThrowingContinuation { result in
+                let delegate = GitHubDownload(limit: limit, file: output, result: result)
+                let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+                session.dataTask(with: request).resume()
+            }
+            try output?.close()
+            return data
+        } catch {
+            try? output?.close()
+            throw error
+        }
     }
 }
 
 struct MacUpdate {
-    static let filename = "Xync-Upscale-Mac-Intel-update.zip"
-    static let maximum = 100 * 1024 * 1024
+    #if arch(arm64)
+    static let architecture = "arm64"
+    static let platform = "mac-arm64"
+    static let filename = "Xync-Upscale-Mac-Kandinsky-AppleSilicon-update.zip"
+    #elseif arch(x86_64)
+    static let architecture = "x86_64"
+    static let platform = "mac-intel"
+    static let filename = "Xync-Upscale-Mac-Kandinsky-Intel-update.zip"
+    #else
+    #error("Unsupported Xync Mac architecture")
+    #endif
+    static let maximum = 600 * 1024 * 1024
     static let repository = "dexterR35/xync-image-upscale"
     let version: MacVersion
     let size: Int
@@ -124,8 +186,18 @@ struct MacUpdate {
         return try select(try await GitHubDownload.get(url, limit: 8 * 1024 * 1024), current: version)
     }
 
-    static func digest(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    private func digest(_ archive: URL) throws -> String {
+        let input = try FileHandle(forReadingFrom: archive)
+        defer { try? input.close() }
+        var hash = SHA256()
+        var remaining = size
+        while let block = try input.read(upToCount: 1024 * 1024), !block.isEmpty {
+            guard block.count <= remaining else { throw UpdateFailure("The update exceeded its size limit.") }
+            hash.update(data: block)
+            remaining -= block.count
+        }
+        guard remaining == 0 else { throw UpdateFailure("The update download was incomplete.") }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     static func publicKey(_ data: Data) throws -> SecKey {
@@ -136,10 +208,13 @@ struct MacUpdate {
         return key
     }
 
-    func verify(_ data: Data, signature: Data, key: SecKey) throws {
-        let message = "Xync-Update-v1\nmac-intel\n\(version)\n\(Self.filename)\n\(size)\n\(Self.digest(data))\n"
-        guard data.count == size, signature.count == 384,
-              SecKeyVerifySignature(key, .rsaSignatureMessagePKCS1v15SHA256,
+    func verify(_ archive: URL, signature: Data, key: SecKey) throws {
+        guard (1...Self.maximum).contains(size), signature.count == 384 else {
+            throw UpdateFailure("Invalid update size or signature length.")
+        }
+        let hash = try digest(archive)
+        let message = "Xync-Update-v1\n\(Self.platform)\n\(version)\n\(Self.filename)\n\(size)\n\(hash)\n"
+        guard SecKeyVerifySignature(key, .rsaSignatureMessagePKCS1v15SHA256,
                                     Data(message.utf8) as CFData, signature as CFData, nil) else {
             throw UpdateFailure("Signature verification failed. The downloaded update was rejected.")
         }
@@ -149,15 +224,22 @@ struct MacUpdate {
         let key = try Self.publicKey(Data(contentsOf: Bundle.main.resourceURL!.appendingPathComponent("update-key.der")))
         let link = "https://github.com/\(Self.repository)/releases/download/mac-v\(version)/\(Self.filename)"
         let signature = try await GitHubDownload.get(URL(string: link + ".sig")!, limit: 384)
-        let data = try await GitHubDownload.get(URL(string: link)!, limit: size)
-        try verify(data, signature: signature, key: key)
-        return try StagedApp.prepare(archive: data, installed: Bundle.main.bundleURL, version: version)
+        let stage = try StagedApp.create(installed: Bundle.main.bundleURL)
+        do {
+            _ = try await GitHubDownload.get(URL(string: link)!, limit: size, to: stage.archive)
+            try stage.prepare(release: self, signature: signature, key: key)
+            return stage
+        } catch {
+            stage.discard()
+            throw error
+        }
     }
 }
 
 struct StagedApp {
     let installed: URL
     let directory: URL
+    var archive: URL { directory.appendingPathComponent("update.zip") }
     var replacement: URL { directory.appendingPathComponent("Xync Upscale.app", isDirectory: true) }
 
     private static func run(_ tool: String, _ arguments: [String]) throws {
@@ -196,7 +278,7 @@ struct StagedApp {
         }
     }
 
-    static func prepare(archive: Data, installed app: URL, version: MacVersion) throws -> Self {
+    static func create(installed app: URL) throws -> Self {
         let fm = FileManager.default
         let parent = app.deletingLastPathComponent().resolvingSymlinksInPath()
         let installed = parent.appendingPathComponent(app.lastPathComponent, isDirectory: true)
@@ -209,38 +291,27 @@ struct StagedApp {
                          directory: parent.appendingPathComponent(".xync-\(UUID().uuidString)", isDirectory: true))
         try fm.createDirectory(at: stage.directory, withIntermediateDirectories: false,
                                attributes: [.posixPermissions: 0o700])
-        do {
-            let zip = stage.directory.appendingPathComponent("verified.zip")
-            try archive.write(to: zip, options: .withoutOverwriting)
-            try run("/usr/bin/ditto", ["-x", "-k", zip.path, stage.directory.path])
-            try fm.removeItem(at: zip)
-            try validateTree(stage.replacement)
-            let info = try Data(contentsOf: stage.replacement.appendingPathComponent("Contents/Info.plist"))
-            let plist = try PropertyListSerialization.propertyList(from: info, format: nil) as? [String: Any]
-            guard plist?["CFBundleIdentifier"] as? String == "com.xync.upscale.macbeta",
-                  plist?["CFBundleShortVersionString"] as? String == version.description,
-                  plist?["CFBundleExecutable"] as? String == "Xync" else {
-                throw UpdateFailure("The downloaded Mac app does not match the requested release.")
-            }
+        return stage
+    }
 
-            let model = "Contents/Resources/Engine/general.bin"
-            let from = installed.appendingPathComponent(model)
-            let to = stage.replacement.appendingPathComponent(model)
-            let expected = try String(contentsOf: stage.replacement.appendingPathComponent(model + ".sha256"),
-                                      encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !fm.fileExists(atPath: to.path), to.deletingLastPathComponent().resolvingSymlinksInPath().path == to.deletingLastPathComponent().path,
-                  from.resolvingSymlinksInPath().path == from.path,
-                  try from.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
-                  try MacUpdate.digest(Data(contentsOf: from)) == expected else {
-                throw UpdateFailure("The installed model is missing or incompatible. Use the full Mac disk image.")
-            }
-            try fm.copyItem(at: from, to: to)
-            try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", stage.replacement.path])
-            return stage
-        } catch {
-            stage.discard()
-            throw error
+    static func validateInfo(_ info: Data, version: MacVersion) throws {
+        let plist = try PropertyListSerialization.propertyList(from: info, format: nil) as? [String: Any]
+        guard plist?["CFBundleIdentifier"] as? String == "com.xync.upscale.macbeta",
+              plist?["CFBundleShortVersionString"] as? String == version.description,
+              plist?["CFBundleExecutable"] as? String == "Xync",
+              plist?["XyncArchitecture"] as? String == MacUpdate.architecture else {
+            throw UpdateFailure("The downloaded Mac app does not match this processor or the requested release.")
         }
+    }
+
+    func prepare(release: MacUpdate, signature: Data, key: SecKey) throws {
+        try release.verify(archive, signature: signature, key: key)
+        try Self.run("/usr/bin/ditto", ["-x", "-k", archive.path, directory.path])
+        try FileManager.default.removeItem(at: archive)
+        try Self.validateTree(replacement)
+        let info = try Data(contentsOf: replacement.appendingPathComponent("Contents/Info.plist"))
+        try Self.validateInfo(info, version: release.version)
+        try Self.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", replacement.path])
     }
 
     func discard() {

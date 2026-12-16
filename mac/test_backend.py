@@ -17,9 +17,9 @@ OWNER = {"X-Xync-Client": "a" * 32}
 OTHER = {"X-Xync-Client": "b" * 32}
 
 
-def fixture():
+def fixture(size=(16, 8), alpha=180, mode="RGBA"):
     stream = io.BytesIO()
-    image = Image.new("RGBA", (16, 8), (9, 87, 140, 180))
+    image = Image.new("RGBA", size, (9, 87, 140, alpha)).convert(mode)
     image.save(stream, format="PNG")
     return stream.getvalue()
 
@@ -28,14 +28,28 @@ class FixtureEngine:
     ready = True
     message = "Fixture"
     fail = False
+    downloading = False
+    deblur_available = False
 
     def __init__(self):
         self.started = asyncio.Event()
         self.resume = asyncio.Event()
         self.cancelled = asyncio.Event()
         self.factors = []
+        self.options = []
+        self.downloads = []
 
-    async def run(self, source, destination, factor, progress):
+    def models(self, *, deblur=False):
+        return {"state": "downloading" if self.downloading else "idle", "file": "DeMoE" if deblur else "Kandinsky",
+                "done": 0, "total": 1024, "missing": 1 if deblur else 2, "missing_bytes": 1024, "message": ""}
+
+    def request_download(self, *, deblur=False):
+        self.downloads.append(deblur)
+        self.downloading = True
+        return self.models(deblur=deblur)
+
+    async def run(self, source, destination, factor, progress, **options):
+        self.options.append(options)
         self.factors.append(factor)
         destination.write_bytes(b"partial image")
         progress(37)
@@ -68,10 +82,10 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
-    async def submit(self, scale="2", owner=OWNER):
+    async def submit(self, scale="2", owner=OWNER, **options):
         response = await self.client.post("/jobs", json={
             "image": self.image, "factor": scale, "source_name": "Family.png",
-            "notes": "Trip", "checkpoint": "bf16",
+            "notes": "Trip", "checkpoint": "bf16", **options,
         }, headers=owner)
         self.assertEqual(response.status, 200)
         return (await response.json())["id"]
@@ -109,6 +123,80 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.queue())[first]["state"], "complete")
         self.assertEqual((await self.client.post("/update/release")).status, 200)
         await self.until(await self.submit(), "complete")
+
+    async def test_downloads_require_user_request_and_exclude_updates(self):
+        for path, missing in (("/models", 2), ("/deblur-model", 1)):
+            self.assertEqual((await (await self.client.get(path)).json())["missing"], missing)
+        self.assertEqual((await self.client.post("/deblur-model/download")).status, 400)
+        self.assertEqual(self.engine.downloads, [])
+        for deblur, path in ((False, "/models/download"), (True, "/deblur-model/download")):
+            headers = {"X-Xync-DeMoE-Use": "noncommercial"} if deblur else {}
+            self.assertEqual((await self.client.post("/update/prepare")).status, 200)
+            self.assertEqual((await self.client.post(path, headers=headers)).status, 409)
+            self.assertEqual((await self.client.post("/update/release")).status, 200)
+            response = await self.client.post(path, headers=headers)
+            self.assertEqual((await response.json())["state"], "downloading")
+            self.assertEqual((await self.client.post("/update/prepare")).status, 409)
+            self.engine.downloading = False
+        self.assertEqual(self.engine.downloads, [False, True])
+
+    async def test_masked_kandinsky_settings_reach_engine_queue_and_history(self):
+        response = await self.client.post("/mask", data=fixture((8, 4), alpha=67))
+        filename = (await response.json())["mask"]
+        path = self.root / "input" / filename
+        with Image.open(path) as mask:
+            self.assertEqual((mask.mode, mask.size, mask.getpixel((1, 1))), ("L", (8, 4), 67))
+        options = dict(creativity=6, mask=filename, creativity_protect=2, feather_px=44, chroma_denoise=True,
+                       deblur_order="before", deblur_mode="local_motion")
+        failed = await self.client.post("/jobs", json={"factor": "2", "image": self.image, **options}, headers=OWNER)
+        self.assertEqual(failed.status, 503)
+        self.assertFalse(self.engine.options)
+        self.engine.deblur_available = True
+        first = await self.submit("1", **options)
+        second = await self.submit("4", **{**options, "deblur_order": "after"})
+        await asyncio.wait_for(self.engine.started.wait(), 2)
+        self.assertEqual(self.engine.options[0], {**options, "mask": path})
+        pending = (await self.queue())[second]
+        self.assertEqual(pending["deblur_order"], "after")
+        self.assertEqual(pending["mask"], filename)
+        self.assertEqual((await self.client.get(f"/queue/{first}/mask", headers=OTHER)).status, 404)
+        response = await self.client.get(f"/queue/{first}/mask", headers=OWNER)
+        with Image.open(io.BytesIO(await response.read())) as painted:
+            self.assertEqual(painted.getpixel((0, 0)), (255, 81, 184, 67))
+        self.engine.resume.set()
+        a = await self.until(first, "complete")
+        b = await self.until(second, "complete")
+        self.assertEqual(self.engine.options[1]["deblur_order"], "after")
+        await self.client.close()
+        await self.open_app()
+        items = (await (await self.client.get("/library")).json())["items"]
+        self.assertEqual({key: items[1][key] for key in options}, options)
+        self.assertEqual(items[1]["notes"], "Trip")
+        self.assertEqual((await self.client.delete(a["url"])).status, 200)
+        self.assertEqual((await self.client.get(b["url"] + "/mask")).status, 200)
+        self.assertEqual((await self.client.delete(b["url"])).status, 200)
+        self.assertFalse(path.exists())
+
+    async def test_reject_invalid_settings_and_masks_instead_of_falling_back(self):
+        for data in (b"bad", fixture(alpha=0), fixture(mode="RGB"), fixture((1537, 1))):
+            self.assertEqual((await self.client.post("/mask", data=data)).status, 400)
+        bad = (await (await self.client.post("/mask", data=fixture((4, 8)))).json())["mask"]
+        good = (await (await self.client.post("/mask", data=fixture())).json())["mask"]
+        for settings in (dict(checkpoint="int8"), dict(creativity=-1), dict(creativity=9), dict(creativity=True),
+                         dict(chroma_denoise=1), dict(chroma_denoise="false"), dict(mask=bad),
+                         dict(mask=good, feather_px=129), dict(mask=good, creativity_protect=9), dict(feather_px=0),
+                         dict(deblur_order="after", deblur_mode="unknown"), dict(deblur_order="skip"), dict(precision="fp16")):
+            with self.subTest(settings=settings):
+                result = await self.client.post("/jobs", json={"factor": "2", "image": self.image, **settings}, headers=OWNER)
+                self.assertEqual(result.status, 400)
+        for mask in ("../" + good, self.image):
+            result = await self.client.post("/jobs", json={"factor": "2", "image": self.image, "mask": mask}, headers=OWNER)
+            self.assertEqual(result.status, 404)
+        self.assertFalse(self.engine.options)
+        self.engine.resume.set()
+        await self.until(await self.submit(mask=good), "complete")
+        self.assertEqual(self.engine.options[0], {"mask": self.root / "input" / good, "creativity": 4,
+                                                 "creativity_protect": 2, "feather_px": 24, "chroma_denoise": False})
 
     async def test_local_session_authentication_precedes_update_lock(self):
         await self.client.close()

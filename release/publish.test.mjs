@@ -64,7 +64,7 @@ function mockGitHub(commit, corrupt=false, releases=[]) {
     if (method==='PATCH') {
       Object.assign(release,value);
       if (!value.draft) {
-        assert(releases.every(r=>r.assets.length===(r.prerelease ? 6 : 4)));
+        assert(releases.every(r=>r.assets.length===(r.prerelease ? 11 : 4)));
         live.push([release.tag_name,release.make_latest]);
       }
     } else assert.equal(method,'GET');
@@ -81,7 +81,7 @@ test('only publish once both drafts have verified assets, leaving Windows latest
   const packages=targets.map(c=>{
     const dir=join(root,c.folder);
     mkdirSync(dir);
-    for (const name of new Set([c.installer,c.update])) {
+    for (const name of new Set([c,...(c.additional||[])].flatMap(t=>[t.installer,t.update]))) {
       const data=name.endsWith('.dmg')?Buffer.concat([Buffer.from('koly'),Buffer.alloc(508)])
         :Buffer.from(name.endsWith('.zip')?'PK-Xync':'MZ-Xync');
       writeFileSync(join(dir,name),data);
@@ -89,6 +89,12 @@ test('only publish once both drafts have verified assets, leaving Windows latest
     }
     const pkg=prepare(c,root,privateKey,check,'Changes');
     assert(verify('sha256',statement(c,pkg.files.get(c.update)),check,pkg.files.get(c.update+'.sig')));
+    if(c.prerelease) {
+      const [arm]=c.additional;
+      assert.equal(arm.platform,'mac-arm64');
+      assert(verify('sha256',statement(arm,pkg.files.get(arm.update)),check,pkg.files.get(arm.update+'.sig')));
+      assert(!verify('sha256',statement(arm,pkg.files.get(arm.update)),check,pkg.files.get(c.update+'.sig')));
+    }
     writeFileSync(join(dir,c.update),'altered');
     assert.throws(()=>prepare(c,root,privateKey,check,'Changes'),/Checksum mismatch/);
     return pkg;

@@ -1,117 +1,131 @@
-"""Run the native Metal helper. All models and shaders are part of the signed app."""
+"""Kandinsky-only Mac engine. Manage weights outside the signed application."""
 import asyncio
+import json
 import logging
 from pathlib import Path
-import tempfile
+import sys
 
-from PIL import Image
-
-# RGB sample of an 8x6 deterministic test ramp after the original PyTorch network.
-# Each value is one byte, sampled at a 29 byte stride from the 4x result.
-REFERENCE = bytes([
-    17,120,156,64,164,150,85,172,151,95,98,104,96,151,101,109,150,88,105,103,
-    111,136,85,107,142,85,124,137,73,103,102,100,129,0,125,125,43,125,149,99,
-    156,129,111,144,123,123,120,118,130,136,106,122,174,64,133,151,89,142,115,124,
-    143,74,108,179,52,119,219,54,130,91,97,154,73,122,159,102,182,137,55,47,
-])
+from mac.weights import Store, CORE, DEBLUR
 
 
-async def _blocking(fn, *args):
-    # Avoid racing temporary file removal against a thread that is still encoding PNG.
-    work = asyncio.create_task(asyncio.to_thread(fn, *args))
-    try:
-        return await asyncio.shield(work)
-    except asyncio.CancelledError:
-        await work
-        raise
+class KandinskyEngine:
+    def __init__(self, directory: Path):
+        self.stores = (Store(directory / "models", CORE), Store(directory / "models" / "demoe", DEBLUR))
+        self.device = ""
+        self.problem = ""
+        self.checking = True
+        self.download = None
 
+    @property
+    def downloading(self):
+        return self.download is not None and not self.download.done()
 
-def _prepare(path, raw):
-    with Image.open(path, formats=("PNG",)) as image:
-        raw.write_bytes(image.convert("RGB").tobytes())
-        return image.size, image.getchannel("A") if "A" in image.getbands() else None
+    @property
+    def ready(self):
+        return bool(self.device) and not any(self.stores[0].missing())
 
+    @property
+    def deblur_available(self):
+        return not any(self.stores[1].missing())
 
-def _save(raw, destination, width, height, alpha):
-    if raw.stat().st_size != width * height * 3:
-        raise RuntimeError("The Metal engine returned incomplete pixels.")
-    image = Image.frombytes("RGB", (width, height), raw.read_bytes())
-    if alpha:
-        image.putalpha(alpha.resize(image.size, Image.Resampling.LANCZOS))
-    image.save(destination, format="PNG", compress_level=3)
+    @property
+    def message(self):
+        if self.problem:
+            return self.problem
+        core = self.stores[0]
+        if self.checking:
+            return "Checking Metal and installed models…"
+        if core.state == "error":
+            return core.message
+        if core.state == "downloading":
+            return core.message or "Downloading " + core.file
+        if not self.ready:
+            return "Click Download models to install Kandinsky ImageSR 2.0 and FLUX VAE."
+        return self.device + " · Kandinsky ImageSR 2.0"
 
+    def models(self, deblur=False):
+        result = self.stores[deblur].status()
+        if self.checking or (self.downloading and result["state"] != "downloading" and result["missing"]):
+            result.update(state="downloading", message="Checking models…")
+        return result
 
-class MetalEngine:
-    def __init__(self, resources: Path):
-        self.home = resources
-        self.ready = False
-        self.message = "Checking Metal and Real-ESRGAN…"
+    def request_download(self, deblur=False):
+        store = self.stores[deblur]
+        if not self.checking and not self.downloading and any(store.missing()):
+            store.state = "downloading"
+            self.download = asyncio.create_task(self._download(store))
+        return self.models(deblur)
 
-    async def _invoke(self, directory, w, h, factor, progress, mode="--metal"):
-        proc = await asyncio.create_subprocess_exec(
-            self.home / "XyncMetal", mode, self.home / "general.bin", self.home / "Xync.metallib",
-            directory / "in.rgb", directory / "out.rgb", str(w), str(h), str(factor),
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE)
-        async def errors():
-            return (await proc.stderr.read()).decode("utf-8", "replace").strip()
-        stderr = asyncio.create_task(errors())
-        device = ""
+    async def _download(self, store):
         try:
-            async for line in proc.stdout:
-                msg = line.decode("utf-8", "replace").strip()
-                if msg.startswith("DEVICE "):
-                    device = msg[7:]
-                elif msg.startswith("TILE "):
-                    _, done, total = msg.split()
-                    progress(3 + 92 * int(done) // int(total))
-            code = await proc.wait()
-            reason = await stderr
-            if reason:
-                logging.info("Metal helper: %s", reason[:3000])
-            if code or not device:
-                if "No Metal GPU" in reason:
-                    raise RuntimeError("No compatible Metal GPU was detected. Check System Information → Graphics/Displays.")
-                raise RuntimeError("Metal could not process the image. See View → Show Engine Log.")
-            return device
-        finally:
-            if proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-                await proc.wait()
-            await stderr
+            await store.download()
+        except Exception as exc:
+            logging.exception("Model download failed")
+            store.state = "error"
+            store.message = str(exc) if isinstance(exc, RuntimeError) else "Cannot save model. Check disk space and permissions."
 
-    async def self_test(self, mode="--metal"):
-        with tempfile.TemporaryDirectory(prefix="xync-check-") as tmp:
-            directory = Path(tmp)
-            (directory / "in.rgb").write_bytes(bytes((i*37+19) % 256 for i in range(8*6*3)))
-            gpu = await asyncio.wait_for(self._invoke(directory, 8, 6, 4, lambda _: None, mode), timeout=45)
-            data = (directory / "out.rgb").read_bytes()
-            if len(data) != 8*6*3*16 or max(abs(a-b) for a,b in zip(data[::29], REFERENCE)) > 3:
-                raise RuntimeError("The test upscale did not match the reference image. Check the engine log.")
-            return gpu
+    async def close(self):
+        if self.download is not None:
+            self.download.cancel()
+            await asyncio.gather(self.download, return_exceptions=True)
 
     async def start(self):
         try:
-            name = await self.self_test()
+            self.device = await asyncio.wait_for(self._worker("--probe"), 100)
+            if not self.device:
+                raise RuntimeError("Metal failed to confirm readiness.")
+            logging.info("Kandinsky backend ready on %s", self.device)
+            for store in self.stores:
+                await store.scan()
         except Exception as exc:
-            logging.exception("Metal startup check failed")
-            self.message = str(exc) if isinstance(exc, RuntimeError) else "Metal startup failed. See View → Show Engine Log."
-        else:
-            logging.info("PASS Metal inference on %s", name)
-            self.message = f"Metal · {name}"
-            self.ready = True
+            logging.exception("Kandinsky startup failed")
+            self.problem = str(exc) if isinstance(exc, RuntimeError) else "Kandinsky startup failed. See View → Show Engine Log."
+            self.device = ""
+        finally:
+            self.checking = False
 
-    async def run(self, source, destination, factor, progress):
+    async def _worker(self, action, settings=None, progress=None):
+        cmd = [sys.executable]
+        if not getattr(sys, "frozen", False):
+            cmd += ["-m", "mac.launch"]
+        child = await asyncio.create_subprocess_exec(*cmd, action, stdin=asyncio.subprocess.PIPE,
+                                                     stdout=asyncio.subprocess.PIPE)
+        error, device = "", ""
+        try:
+            if settings:
+                child.stdin.write(json.dumps(settings, default=str).encode("utf-8"))
+                await child.stdin.drain()
+            child.stdin.close()
+            async for line in child.stdout:
+                tag, _, value = line.decode("utf-8", "replace").strip().partition(" ")
+                if tag == "READY":
+                    device = value
+                elif tag == "PROGRESS" and progress is not None:
+                    progress(int(value))
+                elif tag == "ERROR":
+                    error = value
+            code = await child.wait()
+            if code or error:
+                raise RuntimeError(error or f"Kandinsky stopped (exit {code}). See View → Show Engine Log.")
+            return device
+        finally:
+            if child.returncode is None:
+                try:
+                    child.kill()
+                except ProcessLookupError:
+                    pass
+                await child.wait()
+
+    async def run(self, source, destination, factor, progress, *, creativity=4, mask=None,
+                  creativity_protect=2, feather_px=24, chroma_denoise=False,
+                  deblur_mode=None, deblur_order=None):
         if not self.ready:
             raise RuntimeError(self.message)
-        with tempfile.TemporaryDirectory(prefix="xync-render-") as tmp:
-            work = Path(tmp)
-            progress(0)
-            (w, h), alpha = await _blocking(_prepare, source, work / "in.rgb")
-            progress(3)
-            await self._invoke(work, w, h, factor, progress)
-            await _blocking(_save, work / "out.rgb", destination, w*factor, h*factor, alpha)
-            progress(99)
+        if deblur_order and not self.deblur_available:
+            raise RuntimeError("Download the optional DeMoE model first.")
+        await self._worker("--render", dict(
+            models=self.stores[0].path, demoe=self.stores[1].path, source=source,
+            destination=destination, factor=factor, creativity=creativity, mask=mask,
+            creativity_protect=creativity_protect, feather_px=feather_px,
+            chroma_denoise=chroma_denoise, deblur_order=deblur_order, deblur_mode=deblur_mode,
+        ), progress)

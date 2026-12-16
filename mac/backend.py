@@ -15,6 +15,8 @@ from PIL import Image, ImageCms, ImageOps
 
 
 MAX_UPLOAD = 30_000_000
+MASK_BYTES = 4 * 1024 * 1024
+MASK_EDGE = 1536
 SOURCE_PIXELS = 16_000_000
 RESULT_PIXELS = 64_000_000
 MAX_SIDE = 25_000
@@ -22,7 +24,11 @@ MAX_QUEUE = 32
 PAGE = 24
 FORMATS = ("PNG", "JPEG", "WEBP", "BMP", "AVIF")
 SOURCE = re.compile(r"[0-9a-f]{32}\.png")
+MASK = re.compile(r"protect_[0-9a-f]{32}\.png")
 RESULT = re.compile(r"Upscale_[0-9a-f]{32}\.png")
+DEBLUR_MODES = ("auto", "defocus", "global_motion", "local_motion", "synth_global_motion", "low_light")
+UPSCALE_SETTINGS = ("checkpoint", "creativity", "chroma_denoise", "mask", "creativity_protect",
+                    "feather_px", "deblur_order", "deblur_mode")
 
 
 def _client(request):
@@ -69,6 +75,73 @@ def _normalize(data, path):
     except OSError as error:
         path.unlink(missing_ok=True)
         raise web.HTTPInsufficientStorage(text="Could not save your input. Check free disk space.") from error
+
+
+def _save_mask(data, path):
+    # The brush paints in RGBA. Only its coverage goes into the model, never the display colour.
+    try:
+        with Image.open(io.BytesIO(data), formats=("PNG",)) as image:
+            if image.mode != "RGBA" or max(image.size) > MASK_EDGE or image.is_animated:
+                raise web.HTTPBadRequest(text="Invalid protection mask.")
+            alpha = image.getchannel("A")
+            if not alpha.getbbox():
+                raise web.HTTPBadRequest(text="Paint a protection mask first.")
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        raise web.HTTPBadRequest(text="The protection mask could not be read.")
+    try:
+        alpha.save(path)
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise web.HTTPInsufficientStorage(text="Could not save your protection mask.")
+
+
+def _mask_preview(path):
+    with Image.open(path, formats=("PNG",)) as alpha:
+        brush = Image.new("RGBA", alpha.size, "#ff51b8")
+        brush.putalpha(alpha)
+        data = io.BytesIO()
+        brush.save(data, format="PNG")
+        return data.getvalue()
+
+
+def _settings(options, folder, size, deblur_available):
+    def integer(key, default, limit):
+        n = options.get(key, default)
+        if type(n) is not int or not 0 <= n <= limit:
+            raise web.HTTPBadRequest(text=f"Invalid {key.replace('_', ' ')}.")
+        return n
+
+    if options.keys() - {"image", "source_name", "notes", "factor", *UPSCALE_SETTINGS}:
+        raise web.HTTPBadRequest(text="Unsupported image settings.")
+    if options.get("checkpoint", "bf16") != "bf16":
+        raise web.HTTPBadRequest(text="This Mac version requires the Kandinsky BF16 checkpoint.")
+    chroma = options.get("chroma_denoise", False)
+    if type(chroma) is not bool:
+        raise web.HTTPBadRequest(text="Invalid color denoise option.")
+    settings = {"checkpoint": "bf16", "creativity": integer("creativity", 4, 8), "chroma_denoise": chroma}
+    if "mask" in options:
+        path = _file(folder, options["mask"], MASK)
+        try:
+            with Image.open(path, formats=("PNG",)) as alpha:
+                scale = max(alpha.size) / max(size)
+                if (alpha.mode != "L" or max(alpha.size) > MASK_EDGE
+                        or any(abs(actual - source * scale) > 1 for actual, source in zip(alpha.size, size))):
+                    raise web.HTTPBadRequest(text="The mask must match the source image shape.")
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            raise web.HTTPBadRequest(text="The protection mask could not be read.")
+        settings.update(mask=path.name, creativity_protect=integer("creativity_protect", 2, 8),
+                        feather_px=integer("feather_px", 24, 128))
+    elif "creativity_protect" in options or "feather_px" in options:
+        raise web.HTTPBadRequest(text="Paint a protection mask first.")
+    order, mode = options.get("deblur_order", "off"), options.get("deblur_mode", "auto")
+    if order not in ("off", "before", "after") or mode not in DEBLUR_MODES or (
+            order == "off" and "deblur_mode" in options):
+        raise web.HTTPBadRequest(text="Invalid deblur settings.")
+    if order != "off":
+        if not deblur_available:
+            raise web.HTTPServiceUnavailable(text="Download DeMoE under Deblur with upscale first.")
+        settings.update(deblur_order=order, deblur_mode=mode)
+    return settings
 
 
 def _check_output(path, width, height):
@@ -149,6 +222,9 @@ class Studio:
         if SOURCE.fullmatch(name) and not self.db.execute(
                 "SELECT 1 FROM history WHERE source = ? LIMIT 1", (name,)).fetchone():
             (self.inputs / name).unlink(missing_ok=True)
+        if MASK.fullmatch(name) and not self.db.execute(
+                "SELECT 1 FROM history WHERE json_extract(metadata, '$.mask') = ? LIMIT 1", (name,)).fetchone():
+            (self.inputs / name).unlink(missing_ok=True)
 
     @web.middleware
     async def track(self, request, handler):
@@ -164,7 +240,7 @@ class Studio:
 
     async def prepare_update(self, request):
         # Checking and reserving must happen in one event-loop turn.
-        if (self.updating or self.closing or self.active_requests or self.worker is not None
+        if (self.updating or self.closing or self.active_requests or self.worker is not None or self.engine.downloading
                 or any(job.active for job in self.jobs.values())):
             return web.json_response({"ready": False}, status=409)
         self.updating = True
@@ -175,7 +251,27 @@ class Studio:
         return web.json_response({"released": True})
 
     async def status(self, request):
-        return web.json_response({"ready": self.engine.ready, "message": self.engine.message, "int8": False})
+        return web.json_response({"ready": self.engine.ready, "message": self.engine.message,
+                                  "int8": False, "deblur_available": self.engine.deblur_available})
+
+    async def models(self, request):
+        deblur = request.path.startswith("/deblur-model")
+        if request.method == "POST":
+            if deblur and request.headers.get("X-Xync-DeMoE-Use") != "noncommercial":
+                raise web.HTTPBadRequest(text="Confirm non-commercial use before downloading DeMoE.")
+            status = self.engine.request_download(deblur=deblur)
+        else:
+            status = self.engine.models(deblur=deblur)
+        return web.json_response(status)
+
+    async def upload_mask(self, request):
+        if not 0 < (request.content_length or 0) <= MASK_BYTES:
+            raise web.HTTPBadRequest(text="Protection mask is missing or too large.")
+        name = f"protect_{uuid.uuid4().hex}.png"
+        async with self.decode:
+            await asyncio.to_thread(_save_mask, await request.read(), self.inputs / name)
+        self.session_sources.add(name)
+        return web.json_response({"mask": name})
 
     async def upload(self, request):
         if request.content_length is not None and request.content_length >= MAX_UPLOAD:
@@ -208,6 +304,7 @@ class Studio:
         source = _file(self.inputs, options.get("image"), SOURCE)
         with Image.open(source, formats=("PNG",)) as image:
             w, h = image.size
+        settings = _settings(options, self.inputs, (w, h), self.engine.deblur_available)
         if max(w, h) * int(factor) >= MAX_SIDE or w * h * int(factor)**2 > RESULT_PIXELS:
             raise web.HTTPBadRequest(text="Choose a smaller scale. Results can be up to 64 MP and under 25,000 pixels per side.")
         if len(self.jobs) >= MAX_QUEUE:
@@ -217,7 +314,10 @@ class Studio:
             del self.jobs[oldest]
         key = uuid.uuid4().hex
         self.session_sources.add(source.name)
+        if "mask" in settings:
+            self.session_sources.add(settings["mask"])
         self.jobs[key] = Job(owner, {
+            **settings,
             "id": key, "image": source.name, "factor": factor, "source_size": [w, h],
             "source_name": "".join(ch for ch in name if ch.isprintable()).strip() or "Image",
             "notes": notes.strip(), "state": "queued", "cancel_requested": False,
@@ -259,11 +359,16 @@ class Studio:
         temp = self.outputs / f".{data['id']}.png"
         width, height = (n * int(data["factor"]) for n in data["source_size"])
         try:
-            await self.engine.run(source, temp, int(data["factor"]), progress)
+            settings = {key: data[key] for key in UPSCALE_SETTINGS if key in data}
+            params = {key: value for key, value in settings.items() if key != "checkpoint"}
+            if "mask" in params:
+                params["mask"] = _file(self.inputs, params["mask"], MASK)
+            await self.engine.run(source, temp, int(data["factor"]), progress, **params)
             await asyncio.to_thread(_check_output, temp, width, height)
             if self.closing or data["cancel_requested"]:
                 raise asyncio.CancelledError
             item = {key: data[key] for key in ("source_name", "source_size", "notes", "factor")}
+            item.update(settings)
             item.update(name=result.name, kind="upscale", width=width, height=height,
                         source=source.name, url="/library/" + result.name)
             temp.replace(result)
@@ -318,8 +423,17 @@ class Studio:
         return web.json_response({"dismissed": True})
 
     async def queue_source(self, request):
-        path = _file(self.inputs, self.job(request).data["image"], SOURCE)
+        data = self.job(request).data
+        if request.match_info["kind"] == "mask":
+            return await self.serve_mask(data.get("mask"))
+        path = _file(self.inputs, data["image"], SOURCE)
         return await self.serve_image(request, path)
+
+    async def serve_mask(self, name):
+        path = _file(self.inputs, name, MASK)
+        async with self.decode:
+            data = await asyncio.to_thread(_mask_preview, path)
+        return web.Response(body=data, content_type="image/png")
 
     async def library(self, request):
         offset = request.query.get("offset", "0")
@@ -342,7 +456,7 @@ class Studio:
 
     async def asset(self, request):
         name = request.match_info["name"]
-        row = self.db.execute("SELECT source FROM history WHERE name = ?", (name,)).fetchone()
+        row = self.db.execute("SELECT source, metadata FROM history WHERE name = ?", (name,)).fetchone()
         if not row:
             raise web.HTTPNotFound()
         if request.method == "DELETE":
@@ -353,9 +467,12 @@ class Studio:
             for key, job in list(self.jobs.items()):
                 if job.data.get("name") == name:
                     del self.jobs[key]
-            if not any(job.data["image"] == row[0] for job in self.jobs.values()):
-                self.remove_unused_source(row[0])
+            for key, filename in (("image", row[0]), ("mask", json.loads(row[1]).get("mask"))):
+                if filename and not any(job.data.get(key) == filename for job in self.jobs.values()):
+                    self.remove_unused_source(filename)
             return web.json_response({"deleted": True})
+        if request.match_info.get("kind") == "mask":
+            return await self.serve_mask(json.loads(row[1]).get("mask"))
         if request.match_info.get("kind", "").startswith("source"):
             path = _file(self.inputs, row[0], SOURCE)
         else:
@@ -403,13 +520,15 @@ def create_app(root: Path, engine) -> web.Application:
     app.cleanup_ctx.append(studio.lifetime)
     app.add_routes([
         web.get("/", index), web.get("/assets/{name}", asset),
-        web.get("/status", studio.status), web.post("/upload", studio.upload),
+        web.get("/status", studio.status), web.post("/upload", studio.upload), web.post("/mask", studio.upload_mask),
+        web.get("/models", studio.models), web.post("/models/download", studio.models),
+        web.get("/deblur-model", studio.models), web.post("/deblur-model/download", studio.models),
         web.post("/update/prepare", studio.prepare_update), web.post("/update/release", studio.release_update),
         web.post("/jobs", studio.submit), web.get("/jobs/{id}", studio.inspect_job),
         web.post("/jobs/{id}/cancel", studio.cancel), web.get("/queue", studio.queue),
-        web.get("/queue/{id}/{kind:source|thumbnail}", studio.queue_source), web.delete("/queue/{id}", studio.dismiss),
+        web.get("/queue/{id}/{kind:source|thumbnail|mask}", studio.queue_source), web.delete("/queue/{id}", studio.dismiss),
         web.get("/library", studio.library), web.get("/library/{name}", studio.asset),
-        web.get("/library/{name}/{kind:source|source-preview|thumbnail|preview}", studio.asset),
+        web.get("/library/{name}/{kind:source|source-preview|thumbnail|preview|mask}", studio.asset),
         web.delete("/library/{name}", studio.asset),
     ])
     return app

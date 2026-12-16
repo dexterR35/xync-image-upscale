@@ -267,11 +267,30 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         guard local(webView.url), webView.url?.path == "/", !failed, !quitting else { return }
         webView.evaluateJavaScript("""
         (() => {
-          const errors = [...(window.xyncTestErrors || [])];
+          const errors = window.xyncTestErrors || [];
           for (const id of ['image-queue', 'media-file', 'run']) {
             if (!document.getElementById(id)) errors.push('Missing #' + id);
           }
           if (typeof window.UI?.imageQueue?.refresh !== 'function') errors.push('Queue unavailable');
+          if (window.xyncTestErrors) {
+            for (const id of ['creativity', 'protect', 'chroma-denoise', 'upscale-deblur', 'models-slot', 'history-toggle']) {
+              if (!document.getElementById(id)) errors.push('Missing #' + id);
+            }
+            const slider = document.getElementById('creativity');
+            const buttons = [...document.querySelectorAll('.quality-presets button[data-creativity]')];
+            if (buttons.length !== 3) errors.push('Expected three creativity presets');
+            for (const [value, label] of [['2', 'Faithful'], ['6', 'Texture'], ['4', 'Balanced']]) {
+              const button = buttons.find(item => item.dataset.creativity === value);
+              if (!button || !button.textContent.includes(label)) {
+                errors.push('Missing preset ' + label);
+                continue;
+              }
+              button.click();
+              if (slider?.value !== value || button.getAttribute('aria-pressed') !== 'true') {
+                errors.push('Preset failed ' + label);
+              }
+            }
+          }
           return errors.join(', ');
         })()
         """) { [weak self] result, error in
@@ -458,7 +477,7 @@ extension AppDelegate {
                 let alert = NSAlert()
                 alert.messageText = "Xync \(update.version) is available"
                 let size = ByteCountFormatter.string(fromByteCount: Int64(update.size), countStyle: .file)
-                alert.informativeText = "Download \(size) and restart Xync? Your model and History stay on this Mac. Finish any jobs and save unsaved selections first."
+                alert.informativeText = "Download \(size) and restart Xync? Your models and History stay on this Mac. Finish any jobs and save unsaved selections first."
                 alert.addButton(withTitle: "Update Now")
                 alert.addButton(withTitle: "Later")
                 if alert.runModal() == .alertFirstButtonReturn { await install(update) }

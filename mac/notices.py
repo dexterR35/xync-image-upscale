@@ -6,8 +6,11 @@ import sysconfig
 
 with Path(sys.argv[1]).open("w", encoding="utf-8") as out:
     print("Xync Upscale for Mac · Third-party software\n", file=out)
-    print("Model · Real-ESRGAN general x4v3 by Xintao Wang and contributors", file=out)
-    print("https://github.com/xinntao/Real-ESRGAN · See Real-ESRGAN-LICENSE.txt\n", file=out)
+    print("Kandinsky ImageSR 2.0 by Kandinsky Lab, MIT. See Kandinsky-LICENSE.txt", file=out)
+    print("https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0", file=out)
+    print("Checkpoint by NidAll. https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI", file=out)
+    print("FLUX VAE by Black Forest Labs. Models are downloaded separately.", file=out)
+    print("Optional DeMoE by Fundación CIDAUT, CC BY-NC-SA 4.0. See models/demoe/LICENSE.\n", file=out)
     for path in (Path(sysconfig.get_path("stdlib")) / "LICENSE.txt", Path(sys.prefix) / "LICENSE.txt"):
         if path.is_file():
             print(path.read_text(errors="replace"), file=out)

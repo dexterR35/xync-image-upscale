@@ -1,6 +1,6 @@
 /* Keep the same Xync workspace and drop unavailable Windows and video controls. */
-.tool-tabs, .top-actions a[href="/video"], #analytics-open, #models-slot, #int8-option,
-.mac-omitted, #bg-tools, #photo-tools, #mask-tools, #export-menu {
+.tool-tabs, .top-actions a[href="/video"], #analytics-open, #int8-option,
+#bg-tools, #photo-tools, #export-menu {
   display: none !important;
 }
 body {font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif}
@@ -20,6 +20,12 @@ body {font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif}
 #mac-engine-detail {color: var(--ink-2); overflow-wrap: anywhere; margin-top: 4px; user-select: text}
 .mac-device.mac-warning {border-color: rgba(253,183,91,.38)}
 .mac-warning #mac-engine-detail {color: #ffcd91}
+#mac-deblur-install {display: grid; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line-soft)}
+#mac-deblur-install label {display: flex; align-items: flex-start; gap: 6px; font-size: 12px}
+#mac-deblur-terms {flex-shrink: 0; margin-top: 2px; accent-color: var(--purple)}
+#mac-deblur-download {width: 100%}
+#mac-deblur-status {overflow-wrap: anywhere}
+#mac-deblur-status:empty {display: none}
 #download {flex-shrink: 0}
 .preview.is-rendering #download {visibility: hidden}
 #placeholder small.mac-formats {font-size: 11px; color: var(--ink-3)}

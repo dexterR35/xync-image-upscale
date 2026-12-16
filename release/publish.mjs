@@ -4,7 +4,7 @@ import { createPrivateKey } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { channels, compare, plan, repo, sha, signUpdate, publicKey } from './plan.mjs';
+import { channels, compare, plan, repo, sha, signUpdate, publicKey, targets } from './plan.mjs';
 
 const api = 'https://api.github.com/repos/' + repo;
 const uploads = 'https://uploads.github.com/repos/' + repo;
@@ -14,13 +14,16 @@ const marker = '<!-- xync-release-v1 -->';
 
 export function releaseNotes(c, changes) {
   const page = project + '/releases/download/' + c.tag + '/';
-  const file = page + c.installer;
-  const intro = '**[Download ' + (c.prerelease ? 'the Intel Mac DMG' : 'Windows x64 setup') +
-    '](' + file + ')** · [SHA-256](' + file + '.sha256)';
+  const intro = targets(c).map(t => {
+    const file = page + t.installer;
+    const label = t.platform==='mac-arm64' ? 'Apple Silicon DMG (M series)' :
+      t.platform==='mac-intel' ? 'Intel Mac DMG (including Radeon iMac)' : 'Windows x64 setup';
+    return '**[Download ' + label + '](' + file + ')** · [SHA-256](' + file + '.sha256)';
+  }).join('\n\n');
   const platform = c.prerelease ? [
-    'For Intel Macs running macOS Ventura 13 or later with Metal. The DMG includes the Real-ESRGAN model. This beta is ad hoc signed and has no Apple notarization. [Mac guide](' + project + '/blob/' + c.tag + '/mac/README.md)',
-    'For a first install or an upgrade from Mac beta 1, quit Xync, open the DMG and drag the app into Applications. Replace the previous copy. Keep the same app name. If macOS warns about the publisher, review [Apple’s guidance](https://support.apple.com/en-us/102445).',
-    'From 1.0.2 onward, use **Check for Updates** in the app menu. **Update Now** downloads only the signed app update. It reuses the installed model. The ZIP is for the updater.'
+    'Requires a compatible Metal GPU and enough memory for Kandinsky ImageSR 2.0. This beta is ad hoc signed and has no Apple notarization. [Mac guide](' + project + '/blob/' + c.tag + '/mac/README.md)',
+    'For the first install or migration from 1.0.1 or 1.0.2, quit Xync and replace Xync Upscale.app in Applications from the matching DMG. Choose **Download models** once to install about 8.3 GB of verified weights. [Apple guidance](https://support.apple.com/en-us/102445).',
+    'From Mac 1.0.3 onward, use **Check for Updates** in the app menu. Signed app updates reuse the models in Application Support. The ZIP files are for the updater.'
   ] : [
     'For Windows 10 and 11 x64 with a supported NVIDIA GPU. New installs need internet access for the private runtime and models. Windows may show an unknown publisher warning. [Windows guide](' + project + '/blob/' + c.tag + '/windows/README.md)',
     'For a first install, run the EXE. To upgrade from v1.0.1, finish your jobs and close Xync, then run the installer and select **Repair / update**. Setup reuses existing verified models.',
@@ -50,10 +53,10 @@ function changes(c) {
 
 export function prepare(c, root, signingKey, verificationKey = publicKey, notes = changes(c)) {
   const files = new Map();
-  for (const name of new Set([c.installer,c.update])) {
+  for (const name of new Set(targets(c).flatMap(t=>[t.installer,t.update]))) {
     const path = root+'/'+c.folder+'/'+name;
     const info = lstatSync(path);
-    const limit = (name.endsWith('.exe') ? 40 : 100)*1024*1024;
+    const limit = (name.endsWith('.exe') ? 40 : 600)*1024*1024;
     assert(info.isFile() && info.size > 0 && info.size <= limit, 'Unexpected file or size '+name);
     assert(lstatSync(path+'.sha256').isFile());
     const bytes=readFileSync(path);
@@ -65,7 +68,7 @@ export function prepare(c, root, signingKey, verificationKey = publicKey, notes 
     files.set(name,bytes);
     files.set(name+'.sha256',Buffer.from(checksum+'\n'));
   }
-  files.set(c.update+'.sig',signUpdate(c,files.get(c.update),signingKey,verificationKey));
+  for (const t of targets(c)) files.set(t.update+'.sig',signUpdate(t,files.get(t.update),signingKey,verificationKey));
   const body=releaseNotes(c,notes);
   files.set('CHANGELOG.md',Buffer.from('# '+c.title+'\n\n'+body+'\n'));
   return {...c,body,files};
