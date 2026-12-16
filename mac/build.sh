@@ -1,0 +1,76 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ "$(uname -sm)" == "Darwin x86_64" ]]
+export MACOSX_DEPLOYMENT_TARGET=13.0
+# Xcode 16 includes an offline Metal compiler on the Intel runner.
+if [[ -d /Applications/Xcode_16.4.app ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+fi
+xcodebuild -version
+python -m unittest discover -v -s mac -t .
+mkdir -p .install
+work="$(mktemp -d "$PWD/.install/mac-XXXXXXXX")"
+app="$work/volume/Xync Upscale.app"
+resources="$app/Contents/Resources"
+mkdir -p "$resources" "$app/Contents/MacOS" "$work/apple" dist/mac
+cp mac/Info.plist "$app/Contents/"
+plutil -lint "$app/Contents/Info.plist"
+python mac/icon.py "$resources/Xync.icns"
+echo "::group::Build the Intel host and native Metal engine"
+xcrun swiftc -swift-version 5 -O -target x86_64-apple-macos13.0 -framework Cocoa -framework WebKit mac/Host.swift -o "$app/Contents/MacOS/Xync"
+xcrun clang++ -O3 -std=c++17 -fobjc-arc -arch x86_64 -mmacosx-version-min=13.0 -framework Foundation -framework Metal mac/MetalEngine.mm -o "$work/apple/XyncMetal"
+xcrun -sdk macosx metal -std=macos-metal2.4 -mmacosx-version-min=13.0 -c mac/Convolve.metal -o "$work/conv.air"
+xcrun -sdk macosx metallib "$work/conv.air" -o "$work/apple/Xync.metallib"
+echo "::endgroup::"
+echo "::group::Verify and pack model"
+curl --fail --show-error --location --retry 3 --proto '=https' --max-time 180 -o "$work/general.pth" 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth'
+python mac/pack_model.py "$work/general.pth" "$work/apple/general.bin"
+curl --fail --show-error --location --retry 3 --proto '=https' -o "$resources/Real-ESRGAN-LICENSE.txt" https://raw.githubusercontent.com/xinntao/Real-ESRGAN/master/LICENSE
+echo "4a699ec4863d96a91fc265948a0c90033f7e8735d515524dcf3444736406e0c2  $resources/Real-ESRGAN-LICENSE.txt" | shasum -a 256 -c -
+echo "::endgroup::"
+echo "::group::Bundle offline runtime"
+python -m PyInstaller --clean --noconfirm --onedir --name XyncEngine \
+    --target-architecture x86_64 --paths . --workpath "$work/build" \
+    --specpath "$work" --distpath "$work/python" \
+    --add-data "$PWD/web:./web" --add-data "$PWD/mac/mac.css:./mac" \
+    --add-data "$PWD/mac/mac.js:./mac" --hidden-import mac.ui \
+    --collect-submodules aiohttp -y mac/launch.py
+engine="$resources/Engine"
+mv "$work/python/XyncEngine" "$engine"
+cp "$work/apple/"* "$engine/"
+python mac/notices.py "$resources/Notices.txt"
+codesign --force --sign - --timestamp=none "$engine/XyncMetal"
+codesign --force --sign - --timestamp=none "$engine/XyncEngine"
+codesign --force --sign - --timestamp=none "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
+for exe in "$app/Contents/MacOS/Xync" "$engine/XyncEngine" "$engine/XyncMetal"; do
+    lipo "$exe" -verify_arch x86_64
+done
+"$engine/XyncEngine" --check-reference
+echo "::endgroup::"
+
+ln -s /Applications "$work/volume/Applications"
+cp mac/Install.txt "$work/volume/Read Me.txt"
+dmg="$PWD/dist/mac/Xync-Upscale-Mac-1.0.1-beta.1-Intel.dmg"
+hdiutil create -quiet -ov -format UDZO -fs HFS+ -volname 'Xync Upscale Beta' -srcfolder "$work/volume" "$dmg"
+hdiutil verify "$dmg"
+mkdir -p "$work/mount"
+hdiutil attach -nobrowse -readonly -mountpoint "$work/mount" "$dmg"
+trap 'hdiutil detach "$work/mount" -quiet || true' EXIT
+installed="$work/mount/Xync Upscale.app"
+codesign --verify --deep --strict "$installed"
+"$installed/Contents/Resources/Engine/XyncEngine" --check-reference
+python - "$installed" <<'PY'
+from pathlib import Path
+import subprocess, sys
+exe = Path(sys.argv[1]) / "Contents/MacOS/Xync"
+run = subprocess.run([exe, "--smoke-test"], text=True, stdout=subprocess.PIPE, timeout=100)
+print(run.stdout)
+if run.returncode != 0 or "PASS Xync WebKit" not in run.stdout:
+    raise SystemExit("Failed to load the installed WebKit workspace")
+PY
+hdiutil detach "$work/mount"
+trap - EXIT
+(cd dist/mac && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+ls -lh "$dmg"

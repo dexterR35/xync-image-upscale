@@ -1,0 +1,22 @@
+Xync Upscale for Mac · Intel beta 1
+Version 1.0.1 · macOS Ventura 13 or later
+
+Drag Xync Upscale into Applications, eject this disk and open the app.
+This beta uses a local ad hoc signature and has no Apple notarization.
+Check the published SHA-256 before opening. If macOS blocks launch, review
+Apple's guidance at https://support.apple.com/en-us/102445.
+
+The model is included. Xync tests the GPU with a small image on startup.
+Look for Metal and your Radeon in the Processing panel before submitting a job.
+Start with a small image at 2×, then try New image while it runs.
+Click a queue item to return to it. Save PNG exports the full result.
+History keeps your originals and results on this Mac.
+Closing the app ends unfinished work.
+
+Image limits
+  Under 30 MB per input, up to 16 megapixels
+  Up to 64 megapixels per result, under 25,000 pixels per side
+
+This beta uses Real-ESRGAN general x4v3. Windows models, video, editing and
+NVIDIA-only tools are separate. No Windows computer or internet access is needed.
+If startup fails, use View > Show Engine Log and check the last messages.
