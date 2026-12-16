@@ -28,7 +28,8 @@ def secure(app, port):
             response = web.HTTPFound("/")
             response.set_cookie("xync", key, httponly=True, samesite="Strict", path="/")
             raise response
-        if not secrets.compare_digest(request.cookies.get("xync", "").encode(), key.encode()):
+        if request.path.startswith("/start/") or not secrets.compare_digest(
+                request.cookies.get("xync", "").encode(), key.encode()):
             raise web.HTTPForbidden()
         return await handler(request)
 
