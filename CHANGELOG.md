@@ -1,3 +1,14 @@
+# Xync Upscale v1.0.2
+
+[Windows setup](https://github.com/dexterR35/xync-image-upscale/releases/tag/v1.0.2) · [Intel Mac Metal beta](https://github.com/dexterR35/xync-image-upscale/releases/tag/mac-v1.0.2)
+
+- Added in-app update checks and user-confirmed installation to Windows and Mac.
+- Added signature verification, busy queue protection and rollback for failed replacements.
+- App updates preserve your models and library. Windows keeps its existing runtime. The Mac updater downloads an app archive without model weights.
+- Version tags build and test each selected platform on GitHub Actions, with separate releases, checksums and changelogs.
+
+Install this version manually once to enable the updater. See the [Windows](windows/README.md) and [Mac](mac/README.md) guides for instructions.
+
 # Xync Upscale v1.0.1
 
 **[Download the Windows x64 installer](https://github.com/dexterR35/xync-image-upscale/releases/download/v1.0.1/Xync-Upscale-Setup-x64.exe)** · [SHA-256 checksum](https://github.com/dexterR35/xync-image-upscale/releases/download/v1.0.1/Xync-Upscale-Setup-x64.exe.sha256)

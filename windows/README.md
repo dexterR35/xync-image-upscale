@@ -44,6 +44,10 @@ Review the model providers and terms in the [project credits](../README.md#-cred
 
 ## Maintain the installation
 
+For v1.0.1, finish any jobs, quit Xync and run the [latest installer](https://github.com/dexterR35/xync-image-upscale/releases/latest/download/Xync-Upscale-Setup-x64.exe) once. Choose **Repair / update** at the existing location to reuse verified models.
+
+From 1.0.2, Xync checks GitHub when the workspace opens. You can also click **Check for updates** at the bottom of the window. Save edits and let all jobs and downloads finish. Choose **Update now** and confirm the restart. Xync verifies the release signature before replacing application files. The private runtime, models, preferences and History stay in place. If you are offline, you can still process files locally and check again later.
+
 Close the app, rerun the installer, and select **Repair / update** to refresh application files, verify the selected weights, or add components. Existing optional components remain in place. After an interrupted first installation, select the same parent folder again. A setup error leaves the private runtime and download cache available for another attempt.
 
 | Location under the install folder | Contents |

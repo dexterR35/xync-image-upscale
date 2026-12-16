@@ -476,7 +476,7 @@ extension AppDelegate {
         guard local(web.url), web.url?.path == "/" else {
             throw UpdateFailure("The local workspace is unavailable for \(operation).")
         }
-        let result: Any? = try await web.callAsyncJavaScript("""
+        let script = """
             try {
                 const queue = operation === 'queue';
                 const url = queue ? '/queue' : '/update/' + operation;
@@ -497,9 +497,23 @@ extension AppDelegate {
             } catch (error) {
                 return 'WebKit ' + error.name + ' ' + error.message;
             }
-            """, arguments: ["operation": operation], in: nil, in: .page)
-        guard let status = result as? String else {
-            throw UpdateFailure("WebKit returned no status for \(operation) (\(String(describing: result))).")
+            """
+        // Xcode 16 can select the void overload with a default nil completion handler,
+        // even at a try/await call site. Always request the result explicitly.
+        let status: String = try await withCheckedThrowingContinuation { reply in
+            web.callAsyncJavaScript(script, arguments: ["operation": operation], in: nil, in: .page,
+                                    completionHandler: { result in
+                switch result {
+                case .success(let value):
+                    if let text = value as? String {
+                        reply.resume(returning: text)
+                    } else {
+                        reply.resume(throwing: UpdateFailure("WebKit returned no status for \(operation)."))
+                    }
+                case .failure(let error):
+                    reply.resume(throwing: error)
+                }
+            })
         }
         if status == "busy" { return false }
         guard status == "ok" else { throw UpdateFailure("Local \(operation) check failed (\(status)).") }

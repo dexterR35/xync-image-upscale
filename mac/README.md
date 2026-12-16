@@ -1,8 +1,14 @@
-# Xync Upscale for Mac · Intel beta 1
+# Xync Upscale for Mac · Intel Metal beta
 
-This beta targets the 2020 Intel iMac with a Radeon Pro 5700 XT. It runs locally on macOS Ventura 13 or later. Drag **Xync Upscale.app** to **Applications** and eject the DMG. The app includes the model, Metal library and runtime. It does not need a Windows computer, a GPU driver download, a login or a connection to the internet.
+This beta targets the 2020 Intel iMac with a Radeon Pro 5700 XT. It runs locally on macOS Ventura 13 or later. Drag **Xync Upscale.app** to **Applications** and eject the DMG. The app includes the model, Metal library and runtime. Image processing works offline.
 
-The beta uses an ad hoc signature and has no Apple Developer ID notarization. Before opening, compare the SHA-256 with the checksum in the [Mac release](https://github.com/dexterR35/xync-image-upscale/releases/tag/mac-v1.0.1-beta.1). Review [Apple’s advice on opening downloaded apps](https://support.apple.com/en-us/102445) if macOS warns about the publisher.
+The beta uses an ad hoc signature and has no Apple Developer ID notarization. Before opening, compare the SHA-256 with the checksum for the DMG in the [Mac release](https://github.com/dexterR35/xync-image-upscale/releases/tag/mac-v1.0.2). Review [Apple’s advice on opening downloaded apps](https://support.apple.com/en-us/102445) if macOS warns about the publisher.
+
+## Updates
+
+If you have beta 1, finish your jobs, quit Xync and replace the old copy in Applications using the 1.0.2 DMG. Keep the name **Xync Upscale.app**. The disk image includes a model for first installations.
+
+From 1.0.2, Xync checks GitHub for new Intel Mac versions at startup. Choose **Xync Upscale → Check for Updates**, finish all jobs, save your work and click **Update Now**. Xync verifies the signed ZIP, reuses the installed model and reopens the workspace. Leave the ZIP to the updater. If the installed model is missing or incompatible, use the full DMG for that version. Your History stays in Application Support.
 
 ## First test
 
