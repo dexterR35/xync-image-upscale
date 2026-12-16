@@ -68,7 +68,10 @@ $icon = "$build\Xync.ico"
 Build-Executable "$build\IconBuilder.exe" @("$PSScriptRoot\Icon.cs") @('/r:System.Drawing.dll')
 & "$build\IconBuilder.exe" $icon
 if ($LASTEXITCODE) { throw 'Icon generation failed.' }
-$flags = @('/target:winexe', $keyFlag, "/win32icon:$icon", "/win32manifest:$PSScriptRoot\app.manifest",
+$manifest = Join-Path $build 'app.manifest'
+(Get-Content -LiteralPath "$PSScriptRoot\app.manifest" -Raw).Replace('@VERSION@', $ReleaseVersion) |
+    Set-Content -LiteralPath $manifest -Encoding UTF8
+$flags = @('/target:winexe', $keyFlag, "/win32icon:$icon", "/win32manifest:$manifest",
            '/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll')
 $webview = @("$sdk\lib\net462\Microsoft.Web.WebView2.Core.dll", "$sdk\lib\net462\Microsoft.Web.WebView2.WinForms.dll")
 $desktop = @(Get-ChildItem "$PSScriptRoot\desktop\*.cs" -File | ForEach-Object FullName)
@@ -103,6 +106,10 @@ try {
 } finally {
     if ($archive) { $archive.Dispose() }
     $stream.Dispose()
+}
+if ($Test) {
+    & "$build\UpdateTests.exe" --payload $payload
+    if ($LASTEXITCODE) { throw 'App-only upgrade test failed.' }
 }
 
 $setup = @(Get-ChildItem "$PSScriptRoot\setup\*.cs" -File | ForEach-Object FullName)

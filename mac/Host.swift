@@ -470,17 +470,40 @@ extension AppDelegate {
         alert.runModal()
     }
 
-    private func updateLock(_ method: String) async throws -> Bool {
-        guard local(web.url), !web.isLoading else { return false }
-        let result = try await web.callAsyncJavaScript("""
-            const response = await fetch('/update/' + operation, {
-                method: 'POST', signal: AbortSignal.timeout(6000)
-            });
-            if (!response.ok) return false;
-            const state = await response.json();
-            return operation === 'prepare' ? state.ready === true : state.released === true;
-            """, arguments: ["operation": method], in: nil, in: .page)
-        return (result as? Bool) == true
+    // Keep requests in the workspace so WebKit supplies its private, HTTP-only session cookie.
+    // Explicit strings distinguish a busy queue from HTTP failures and bridge conversion errors.
+    private func updateRequest(_ operation: String) async throws -> Bool {
+        guard local(web.url), web.url?.path == "/" else {
+            throw UpdateFailure("The local workspace is unavailable for \(operation).")
+        }
+        let result: Any? = try await web.callAsyncJavaScript("""
+            try {
+                const queue = operation === 'queue';
+                const url = queue ? '/queue' : '/update/' + operation;
+                const headers = window.UI?.imageQueue?.headers;
+                if (!/^[a-f0-9]{32}$/.test(headers?.['X-Xync-Client'])) return 'invalid queue key';
+                const response = await window.fetch(url, {
+                    method: queue ? 'GET' : 'POST',
+                    headers, cache: 'no-store', credentials: 'same-origin',
+                    signal: AbortSignal.timeout(10000)
+                });
+                if (operation === 'prepare' && response.status === 409) return 'busy';
+                if (!response.ok) return 'HTTP ' + response.status;
+                const state = await response.json();
+                if (queue && Array.isArray(state.jobs)) return 'ok';
+                if (operation === 'prepare' && state.ready === true) return 'ok';
+                if (operation === 'release' && state.released === true) return 'ok';
+                return 'invalid JSON response shape';
+            } catch (error) {
+                return 'WebKit ' + error.name + ' ' + error.message;
+            }
+            """, arguments: ["operation": operation], in: nil, in: .page)
+        guard let status = result as? String else {
+            throw UpdateFailure("WebKit returned no status for \(operation) (\(String(describing: result))).")
+        }
+        if status == "busy" { return false }
+        guard status == "ok" else { throw UpdateFailure("Local \(operation) check failed (\(status)).") }
+        return true
     }
 
     private func install(_ update: MacUpdate) async {
@@ -509,7 +532,7 @@ extension AppDelegate {
             stage = prepared
             title.stringValue = "Checking the queue…"
             attemptedLock = true
-            guard try await updateLock("prepare"), transfers.isEmpty, !failed else {
+            guard try await updateRequest("prepare"), transfers.isEmpty, !failed else {
                 throw UpdateFailure("Wait for the queue, uploads and exports to finish, then choose Check for Updates again.")
             }
             title.stringValue = "Installing and checking the new version…"
@@ -525,7 +548,7 @@ extension AppDelegate {
             stage?.discard()
             var message = error.localizedDescription
             if attemptedLock {
-                let unlocked = try? await updateLock("release")
+                let unlocked = try? await updateRequest("release")
                 if unlocked != true { message += " Reopen Xync to resume submissions." }
             }
             updating = false
@@ -539,13 +562,9 @@ extension AppDelegate {
     fileprivate func confirmReplacement() {
         Task {
             do {
-                let ok = try await web.callAsyncJavaScript("""
-                    const r = await fetch('/queue', {headers: UI.imageQueue.headers, signal: AbortSignal.timeout(10000)});
-                    return r.ok && Array.isArray((await r.json()).jobs);
-                    """, arguments: [:], in: nil, in: .page)
-                guard (ok as? Bool) == true else { throw UpdateFailure("The queue did not load.") }
+                _ = try await updateRequest("queue")
                 if smokeTest {
-                    guard try await updateLock("prepare"), try await updateLock("release") else {
+                    guard try await updateRequest("prepare"), try await updateRequest("release") else {
                         throw UpdateFailure("The queue did not honor the update lock.")
                     }
                 }

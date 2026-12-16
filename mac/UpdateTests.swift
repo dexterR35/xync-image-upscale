@@ -9,7 +9,15 @@ struct UpdateTests {
         fatalError("Expected operation to be rejected")
     }
 
-    static func main() throws {
+    static func main() {
+        do { try runChecks() }
+        catch {
+            FileHandle.standardError.write(Data("FAIL Mac update test \(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
+
+    static func runChecks() throws {
         let archive = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
         let fixture = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
         let version = MacVersion(CommandLine.arguments[3])!
@@ -48,7 +56,7 @@ struct UpdateTests {
         wrong[0] ^= 1
         reject { try release.verify(wrong, signature: signature, key: key) }
         reject { try release.verify(archive, signature: Data(repeating: 0, count: 384), key: key) }
-        let old = MacUpdate(version: MacVersion("0.0.0")!, size: archive.count)
+        let old = MacUpdate(version: MacVersion(version.description == "0.0.0" ? "0.0.1" : "0.0.0")!, size: archive.count)
         reject { try old.verify(archive, signature: signature, key: key) }
         print("PASS Mac release selection, RSA signature, replay and tampering checks")
 

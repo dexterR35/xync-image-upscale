@@ -59,7 +59,11 @@ namespace Xync
         static async Task<byte[]> Get(string url, int maxBytes, CancellationToken token)
         {
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
-            using (var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }))
+            // Legacy .NET Framework executables can default to TLS 1.0 even on
+            // modern Windows. Limit this client's requests to GitHub over TLS 1.2.
+            using (var client = new HttpClient(new HttpClientHandler {
+                AllowAutoRedirect = false, UseCookies = false, SslProtocols = System.Security.Authentication.SslProtocols.Tls12
+            }))
             {
                 timeout.CancelAfter(TimeSpan.FromSeconds(url == Feed ? 16 : 180));
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("XyncUpscale/" + UpdateProof.Current);

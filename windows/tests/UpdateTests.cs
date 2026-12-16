@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -93,7 +94,16 @@ namespace Xync
             }
         }
 
-        static void InstallTests()
+        static void ExpectRestored(string root, string reason)
+        {
+            string app = Path.Combine(root, "app");
+            Expect(File.ReadAllText(Path.Combine(root, "package.txt")) == "old" &&
+                   File.ReadAllText(Path.Combine(app, "Xync Upscale.exe")) == "old" &&
+                   File.ReadAllText(Path.Combine(app, "server.py")) == "old" &&
+                   !File.Exists(Path.Combine(app, "web/queue.js")), "full rollback after " + reason);
+        }
+
+        static void InstallTests(string payload)
         {
             string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fixture-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
@@ -102,6 +112,7 @@ namespace Xync
                 string app = Path.Combine(root, "app");
                 string staging = UpdateProof.StagingRoot(root);
                 string[] preserved = { "app/input/photo.png", "app/output/result.png", "profile/Preferences",
+                    "app/analytics.jsonl", "app/.runtime/bin/ffmpeg.exe", "app/.runtime/preview-libs/pyvips.dll",
                     "app/.runtime/models/photo.onnx", "ComfyUI_windows_portable/ComfyUI/models/model.safetensors",
                     "ComfyUI_windows_portable/python_embeded/python.exe" };
                 foreach (string file in preserved.Concat(new[] { "app/Xync Upscale.exe", "app/server.py", "package.txt" }))
@@ -111,16 +122,25 @@ namespace Xync
                     File.WriteAllText(path, "old");
                 }
                 string[] names = { "Xync Upscale.exe", "server.py", "web/queue.js" };
+                // Simulate an executable still held by another process. The
+                // application code and new web asset have already been written.
+                using (File.Open(Path.Combine(app, "Xync Upscale.exe"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    try
+                    {
+                        Replace(root, staging, delegate { }, names);
+                        throw new Exception("Replaced a locked executable");
+                    }
+                    catch (IOException) { }
+                }
+                ExpectRestored(root, "a locked executable");
                 try
                 {
                     Replace(root, staging, () => { throw new IOException("Registration failed"); }, names);
                     throw new Exception("Did not report transaction error");
                 }
                 catch (IOException) { }
-                Expect(File.ReadAllText(Path.Combine(root, "package.txt")) == "old" &&
-                       File.ReadAllText(Path.Combine(app, "Xync Upscale.exe")) == "old" &&
-                       File.ReadAllText(Path.Combine(app, "server.py")) == "old" &&
-                       !File.Exists(Path.Combine(app, "web/queue.js")), "full rollback after a registration error");
+                ExpectRestored(root, "a registration error");
                 foreach (var path in new[] { "../unrelated", "web/../../outside", "input/photo.png", "output/result.png", ".runtime/models/photo.onnx" })
                 {
                     try { Replace(root, staging, delegate { }, path); throw new Exception("Unexpected package path accepted"); }
@@ -128,6 +148,20 @@ namespace Xync
                 }
                 Replace(root, staging, delegate { }, names);
                 Expect(names.All(path => File.ReadAllText(Path.Combine(app, path)) == "new"), "app-only install");
+                if (payload != null)
+                {
+                    using (var zip = ZipFile.OpenRead(payload))
+                    {
+                        AppUpdate.Apply(root, staging, zip, delegate { });
+                        var installed = File.ReadAllLines(Path.Combine(root, "package.txt"));
+                        Expect(installed.SequenceEqual(zip.Entries.Select(e => e.FullName)) &&
+                            installed.All(p => File.Exists(Path.Combine(app, p))), "complete application package and manifest");
+                        string[] scripts = { "WebView.ps1", "Uninstall.ps1", "install.ps1", "install-hash.ps1", "install-avif.ps1" };
+                        Expect(scripts.All(installed.Contains), "repair and uninstall scripts retained");
+                        Expect(AssemblyName.GetAssemblyName(Path.Combine(app, "Xync Upscale.exe")).Version.ToString(3) ==
+                            UpdateProof.Current.ToString(), "desktop executable matches the tested version");
+                    }
+                }
                 Expect(preserved.All(path => File.ReadAllText(Path.Combine(root, path)) == "old"), "models, runtime, media and preferences preserved");
                 Expect(!Directory.EnumerateFileSystemEntries(staging).Any(), "transaction cleanup");
             }
@@ -148,10 +182,11 @@ namespace Xync
                 using (UpdateProof.OpenVerified(args[2], args[3], version)) Expect(true, "release signature and version");
                 return;
             }
+            if (args.Length == 2 && args[0] == "--payload") { InstallTests(args[1]); return; }
             if (args.Length != 0) throw new ArgumentException("Unknown test option");
             FeedTests();
             CryptoTests();
-            InstallTests();
+            InstallTests(null);
         }
     }
 }

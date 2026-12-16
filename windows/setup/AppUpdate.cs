@@ -16,7 +16,8 @@ namespace Xync
     {
         internal static void Run(string root, int parentId)
         {
-            if (String.IsNullOrEmpty(root) || Path.GetFileName(root) != "Xync Upscale" ||
+            if (String.IsNullOrEmpty(root) ||
+                !String.Equals(Path.GetFileName(root), "Xync Upscale", StringComparison.OrdinalIgnoreCase) ||
                 File.ReadAllText(Path.Combine(root, ".xync-desktop")) != UpdateProof.ProductId ||
                 !File.Exists(Path.Combine(root, "ComfyUI_windows_portable", "python_embeded", "python.exe")))
                 throw new IOException("The installation is incomplete. Run Xync Upscale Setup to repair it.");

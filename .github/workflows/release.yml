@@ -1,7 +1,7 @@
 name: Build, test and release Xync
 on:
   push:
-    branches: [main, codex/release-automation, codex/mac-metal-beta]
+    branches: [codex/release-automation, codex/mac-metal-beta]
     tags: ['v*', 'win-v*', 'mac-v*']
   pull_request:
     branches: [main]
@@ -104,6 +104,28 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  preview:
+    needs: [plan, windows, mac]
+    if: github.event_name != 'push' || github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windows
+          path: packages/windows
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: mac
+          path: packages/mac
+      - name: Verify the two packages with a disposable signing key
+        env:
+          XYNC_VERSION: ${{ needs.plan.outputs.version }}
+        run: node release/preview.mjs
+
   # No app build, test executable, or downloaded artifact runs in this privileged job.
   publish:
     needs: [plan, windows, mac]
@@ -114,6 +136,9 @@ jobs:
       (needs.mac.result == 'success' || needs.plan.outputs.mac == 'false')
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    concurrency:
+      group: xync-publish
+      queue: max
     environment: xync-releases
     permissions:
       actions: read
@@ -124,8 +149,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: needs.plan.outputs.windows == 'true'
         with:
-          path: packages
+          name: windows
+          path: packages/windows
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: needs.plan.outputs.mac == 'true'
+        with:
+          name: mac
+          path: packages/mac
       - name: Verify build artifacts, sign updates and publish separate releases
         env:
           GH_TOKEN: ${{ github.token }}
