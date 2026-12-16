@@ -77,7 +77,13 @@ unlink "$work/update/Xync Upscale.app/Contents/Resources/Engine/general.bin"
 zip="$PWD/dist/mac/Xync-Upscale-Mac-Intel-update.zip"
 ditto -c -k --norsrc --keepParent "$work/update/Xync Upscale.app" "$zip"
 xcrun swiftc -parse-as-library -swift-version 5 -O -target x86_64-apple-macos13.0 -framework Security mac/Updater.swift mac/UpdateTests.swift -o "$work/check-update"
-"$work/check-update" "$zip" "$work/current/Xync Upscale.app" "$version"
+python - "$work/check-update" "$zip" "$work/current/Xync Upscale.app" "$version" <<'PY'
+import subprocess, sys
+try:
+    subprocess.run(sys.argv[1:], check=True, timeout=150)
+except subprocess.TimeoutExpired:
+    raise SystemExit("The update test timed out after 150 seconds.")
+PY
 "$work/current/Xync Upscale.app/Contents/Resources/Engine/XyncEngine" --check-reference
 (cd dist/mac && shasum -a 256 "$(basename "$zip")" > "$(basename "$zip").sha256")
 echo "::endgroup::"

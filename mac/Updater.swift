@@ -8,6 +8,28 @@ struct UpdateFailure: LocalizedError {
     init(_ reason: String) { errorDescription = reason }
 }
 
+// A Process invokes its termination handler independently of the AppKit main queue.
+// Bound both the cooperative exit and any forced cleanup of our own child.
+final class ChildExit: Sendable {
+    private let ended = DispatchSemaphore(value: 0)
+
+    func signal() { ended.signal() }
+
+    func wait(_ child: Process, seconds: TimeInterval) -> Bool {
+        !child.isRunning || ended.wait(timeout: .now() + seconds) == .success || !child.isRunning
+    }
+
+    func stop(_ child: Process) -> Bool {
+        guard child.isRunning else { return true }
+        child.terminate()
+        if wait(child, seconds: 2) { return true }
+        if child.isRunning && child.processIdentifier > 1 {
+            _ = Darwin.kill(child.processIdentifier, SIGKILL)
+        }
+        return wait(child, seconds: 1)
+    }
+}
+
 struct MacVersion: Comparable, CustomStringConvertible {
     let description: String
     private let parts: [Int]
@@ -144,8 +166,13 @@ struct StagedApp {
         process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        let exit = ChildExit()
+        process.terminationHandler = { _ in exit.signal() }
         try process.run()
-        process.waitUntilExit()
+        guard exit.wait(process, seconds: 120) else {
+            _ = exit.stop(process)
+            throw UpdateFailure("Timed out running \(tool) while preparing the update.")
+        }
         guard process.terminationStatus == 0 else {
             throw UpdateFailure("The update could not be unpacked or its app signature was invalid.")
         }
@@ -237,13 +264,14 @@ struct StagedApp {
         do {
             try launch(installed)
         } catch {
+            let reason = error.localizedDescription
             do { try exchange() }
             catch {
                 // Preserve both copies if the filesystem no longer permits the rollback.
                 throw UpdateFailure("The new app failed to start. Your previous app is at \(replacement.path).")
             }
             discard()
-            throw UpdateFailure("The new app failed to start. The previous version has been restored.")
+            throw UpdateFailure("\(reason) The previous version has been restored.")
         }
     }
 
@@ -256,28 +284,47 @@ struct StagedApp {
         child.standardOutput = receipt
         if !checkOnly { child.standardError = FileHandle.nullDevice }
         child.standardInput = FileHandle.nullDevice
+        let exit = ChildExit()
+        child.terminationHandler = { _ in exit.signal() }
+        if checkOnly { FileHandle.standardError.write(Data("Checking updated WebKit workspace and queue…\n".utf8)) }
         try child.run()
         // The new host acknowledges only once WebKit has loaded the live, local queue.
         let handle = receipt.fileHandleForReading
         let end = ProcessInfo.processInfo.systemUptime + 75
+        var buffer = Data()
+        var failure = "The new app did not confirm startup within 75 seconds."
         while ProcessInfo.processInfo.systemUptime < end {
             var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
             if poll(&descriptor, 1, 200) > 0 {
                 let data = handle.availableData
-                if data == Data("XYNC_READY\n".utf8) {
+                if data.isEmpty {
+                    failure = "The new app closed its startup channel before confirming readiness."
+                    break
+                }
+                buffer.append(data)
+                if buffer == Data("XYNC_READY\n".utf8) {
                     if checkOnly {
-                        child.waitUntilExit()
-                        if child.terminationStatus != 0 { throw UpdateFailure("Update smoke test failed.") }
+                        FileHandle.standardError.write(Data("Queue and update lock confirmed. Checking shutdown…\n".utf8))
+                        guard exit.wait(child, seconds: 12) else {
+                            failure = "WebKit confirmed readiness but the test app did not quit within 12 seconds."
+                            break
+                        }
+                        if child.terminationStatus != 0 {
+                            throw UpdateFailure("Update smoke test exited with status \(child.terminationStatus).")
+                        }
                     }
                     return
                 }
-                if data.isEmpty { break }
+                if buffer.count > 1024 || buffer.contains(10) {
+                    failure = "Unexpected startup reply from the new app."
+                    break
+                }
+            } else if !child.isRunning {
+                failure = "The new app exited with status \(child.terminationStatus) before confirming startup."
+                break
             }
         }
-        if child.isRunning {
-            child.terminate()
-            child.waitUntilExit()
-        }
-        throw UpdateFailure("The new app did not acknowledge startup.")
+        if !exit.stop(child) { failure += " The new app did not confirm termination." }
+        throw UpdateFailure(failure)
     }
 }

@@ -16,6 +16,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var web: WKWebView!
     private var server: Process?
     private var serverInput: FileHandle?
+    private let serverExit = ChildExit()
     private var port: Int?
     private var loaded = false
     private var failed = false
@@ -190,11 +191,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         process.standardInput = input
         process.standardOutput = output
         process.standardError = log
-        process.terminationHandler = { [weak self] _ in
+        process.terminationHandler = { [weak self, serverExit] _ in
+            serverExit.signal()
             DispatchQueue.main.async {
-                guard let self else { return }
-                if self.quitting { NSApp.reply(toApplicationShouldTerminate: true) }
-                else { self.fail("The local image engine closed unexpectedly. Check the engine log for details.") }
+                guard let self, !self.quitting else { return }
+                self.fail("The local image engine closed unexpectedly. Check the engine log for details.")
             }
         }
         try process.run()
@@ -406,14 +407,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if updating { return .terminateCancel }
-        if quitting { return .terminateLater }
+        if quitting { return .terminateNow }
         quitting = true
+        // AppKit can run its termination loop inside the update's main-actor task.
+        // An asynchronous reply on that same queue cannot run until the task returns.
         try? serverInput?.close()
-        guard let child = server, child.isRunning else { return .terminateNow }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-            if child.isRunning { child.terminate() }
+        if let child = server, !serverExit.wait(child, seconds: 3) {
+            FileHandle.standardError.write(Data("XyncEngine did not exit after stdin closed. Requesting shutdown.\n".utf8))
+            if !serverExit.stop(child) {
+                FileHandle.standardError.write(Data("XyncEngine did not confirm shutdown.\n".utf8))
+                exitCode = 1
+            }
         }
-        return .terminateLater
+        return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -59,6 +59,7 @@ struct UpdateTests {
         let old = MacUpdate(version: MacVersion(version.description == "0.0.0" ? "0.0.1" : "0.0.0")!, size: archive.count)
         reject { try old.verify(archive, signature: signature, key: key) }
         print("PASS Mac release selection, RSA signature, replay and tampering checks")
+        fflush(stdout)
 
         let model = fixture.appendingPathComponent("Contents/Resources/Engine/general.bin")
         let originals = try Data(contentsOf: model)
@@ -75,9 +76,13 @@ struct UpdateTests {
             }
         }
         precondition(FileManager.default.fileExists(atPath: marker.path))
+        print("PASS incompatible model rejection and rollback after simulated launch failure")
+        fflush(stdout)
         let stage = try StagedApp.prepare(archive: archive, installed: fixture, version: version)
         try stage.install { app in
             precondition(!FileManager.default.fileExists(atPath: marker.path))
+            print("Launching the updated app and checking the WebKit queue")
+            fflush(stdout)
             try StagedApp.launchAndConfirm(app, checkOnly: true)
         }
         stage.discard()
