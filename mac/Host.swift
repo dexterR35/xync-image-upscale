@@ -405,8 +405,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDe
     }
 }
 
-private let app = NSApplication.shared
-private let delegate = AppDelegate()
-app.delegate = delegate
-app.setActivationPolicy(smokeTest ? .accessory : .regular)
-app.run()
+@main
+private struct XyncMac {
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(smokeTest ? .accessory : .regular)
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}

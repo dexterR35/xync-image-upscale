@@ -18,7 +18,7 @@ cp mac/Info.plist "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
 python mac/icon.py "$resources/Xync.icns"
 echo "::group::Build the Intel host and native Metal engine"
-xcrun swiftc -swift-version 5 -O -target x86_64-apple-macos13.0 -framework Cocoa -framework WebKit mac/Host.swift -o "$app/Contents/MacOS/Xync"
+xcrun swiftc -parse-as-library -swift-version 5 -O -target x86_64-apple-macos13.0 -framework Cocoa -framework WebKit mac/Host.swift -o "$app/Contents/MacOS/Xync"
 xcrun clang++ -O3 -std=c++17 -fobjc-arc -arch x86_64 -mmacosx-version-min=13.0 -framework Foundation -framework Metal mac/MetalEngine.mm -o "$work/apple/XyncMetal"
 xcrun -sdk macosx metal -std=macos-metal2.4 -mmacosx-version-min=13.0 -c mac/Convolve.metal -o "$work/conv.air"
 xcrun -sdk macosx metallib "$work/conv.air" -o "$work/apple/Xync.metallib"
@@ -26,6 +26,14 @@ echo "::endgroup::"
 echo "::group::Verify and pack model"
 curl --fail --show-error --location --retry 3 --proto '=https' --max-time 180 -o "$work/general.pth" 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth'
 python mac/pack_model.py "$work/general.pth" "$work/apple/general.bin"
+python -m mac.check_native "$work/apple"
+gpu="$(xcrun swift -e 'import Metal; print(MTLCopyAllDevices().map { $0.name }.joined(separator: ", "))')"
+if [[ -n "$gpu" ]]; then
+    echo "Metal device: $gpu"
+    python -m mac.check_native "$work/apple" --metal
+else
+    echo "No Metal hardware on this build host. GPU startup check will run on the target Mac."
+fi
 curl --fail --show-error --location --retry 3 --proto '=https' -o "$resources/Real-ESRGAN-LICENSE.txt" https://raw.githubusercontent.com/xinntao/Real-ESRGAN/master/LICENSE
 echo "4a699ec4863d96a91fc265948a0c90033f7e8735d515524dcf3444736406e0c2  $resources/Real-ESRGAN-LICENSE.txt" | shasum -a 256 -c -
 echo "::endgroup::"
