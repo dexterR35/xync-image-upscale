@@ -25,6 +25,7 @@
 body[data-desktop] .server-control { display: none }
 html, body { height: 100% }
 body {
+  display: grid; grid-template-rows: auto minmax(0, 1fr);
   margin: 0; color: var(--ink); background: var(--bg-0); overflow: hidden;
   font: 13px/1.5 Inter, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; color-scheme: dark;
   -webkit-font-smoothing: antialiased;
@@ -130,8 +131,9 @@ input[type="range"]:disabled { opacity: .4; cursor: default }
 .segments input:focus-visible + span, #media-file:focus-visible + label { outline: 2px solid var(--violet); outline-offset: 2px }
 
 /* ---------- Header (flat: no glow, no shadow) ---------- */
-.top { height: 56px; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 18px; border-bottom: 1px solid var(--line-soft); background: var(--bg-0) }
+.top { min-height: 56px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 18px; border-bottom: 1px solid var(--line-soft); background: var(--bg-0) }
 .brand, .top-actions, .engine { display: flex; align-items: center; gap: 10px }
+.top-actions { flex-wrap: wrap }
 .logo { width: 30px; height: 30px; display: grid; place-items: center; border-radius: var(--radius); background: var(--purple); color: #fff }
 .logo svg { width: 16px; height: 16px; stroke: #fff; stroke-width: 2.8 }
 h1 { font-size: 15px; font-weight: 650; letter-spacing: -.02em }
@@ -149,7 +151,7 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 .server-stopped p { color: var(--ink-2); font-size: 12px }
 
 /* ---------- Layout ---------- */
-.workbench { height: calc(100vh - 56px); display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--history-w); transition: grid-template-columns .35s var(--ease) }
+.workbench { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--history-w); transition: grid-template-columns .35s var(--ease) }
 .workbench.no-history { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) 0 }
 
 /* ---------- Sidebar ---------- */
@@ -187,11 +189,10 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 .tool-tabs { display: flex; padding: 3px; gap: 2px; border: 1px solid var(--line-mid); border-radius: 7px; background: var(--bg-1) }
 .tool-tabs button { white-space: nowrap; border-color: transparent; background: transparent; color: var(--ink-2) }
 .tool-tabs button[aria-selected="true"] { background: var(--purple-soft); color: var(--ink); border-color: var(--purple) }
-@media (max-width: 1000px) {
-  .top { height: auto; min-height: 84px; flex-wrap: wrap; padding: 6px 12px; gap: 4px }
+@media (max-width: 1200px) {
+  .top { padding: 6px 12px; gap: 4px }
   .tool-tabs { order: 3; width: 100% }
   .tool-tabs button { flex: 1 }
-  main.workbench { height: calc(100vh - 84px) }
 }
 .segments.deblur-modes { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 .segments.deblur-modes span { min-height: 37px; place-content: center; padding: 4px; text-align: center }
@@ -272,7 +273,7 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 /* Floating HUD over the canvas */
 .hud { position: absolute; left: 14px; right: 14px; z-index: 4; display: flex; pointer-events: none }
 .hud > * { pointer-events: auto }
-.hud-top { top: 14px; justify-content: space-between; align-items: flex-start; gap: 10px }
+.hud-top { top: 14px; justify-content: space-between; align-items: flex-start; gap: 10px; z-index: 5 }
 #export-menu { position: relative; flex-shrink: 0 }
 #export-menu summary { list-style: none }
 #export-menu summary::-webkit-details-marker { display: none }
@@ -281,6 +282,7 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 #export-status:empty { display: none }
 .export-panel select { width: 100% }
 .hud-bottom { bottom: 14px; flex-direction: column; align-items: center; gap: 8px }
+.hud-bottom .pill { max-width: 100%; flex-wrap: wrap; justify-content: center }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0 }
 .chip.status:empty { display: none }
 .chip.status { color: #fff; animation: slide-in .3s var(--ease) }
@@ -429,15 +431,16 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 .history-status:empty { display: none }
 
 /* ---------- Responsive and motion ---------- */
-@media (max-width: 1100px) {
-  :root { --sidebar-w: 260px; --history-w: 320px }
+@media (min-width: 761px) and (max-width: 1200px) {
+  :root { --sidebar-w: 260px; --history-w: 22vw }
+  #history-list { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  #placeholder { padding: 38px 20px }
   #queue-count:has(+ #queue-new:not([hidden])) { display: none }
 }
 @media (max-width: 760px) {
-  .top-actions { flex-wrap: wrap; gap: 4px }
-  main.workbench { height: auto }
-  body { overflow: auto }
-  .workbench, .workbench.no-history { height: auto; display: flex; flex-direction: column }
+  .top-actions { gap: 4px }
+  body { display: block; overflow: auto }
+  .workbench, .workbench.no-history { display: flex; flex-direction: column }
   .preview { order: -1; height: 60vh }
   .history { max-height: 150px }
   .no-history .history { display: none }
@@ -449,10 +452,11 @@ h1 em { font-style: normal; color: var(--purple-hi) }
 }
 
 /* ---------- Modal + analytics ---------- */
-.modal-backdrop { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 24px; background: rgba(7, 7, 10, .72); backdrop-filter: blur(4px); animation: fade-in .2s var(--ease) }
+.modal::backdrop { background: rgba(7, 7, 10, .72); backdrop-filter: blur(4px); animation: fade-in .2s var(--ease) }
 @keyframes fade-in { from { opacity: 0 } }
-.modal { display: flex; flex-direction: column; width: min(520px, 100%); max-height: 100%; border: 1px solid var(--line-mid); border-radius: var(--radius); background: #121118; animation: rise .25s var(--ease) }
-.modal--wide { width: min(980px, 100%) }
+.modal { width: 520px; max-width: calc(100% - 48px); max-height: calc(100% - 48px); padding: 0; color: inherit; border: 1px solid var(--line-mid); border-radius: var(--radius); background: #121118; animation: rise .25s var(--ease) }
+.modal[open] { display: flex; flex-direction: column }
+.modal--wide { width: 980px }
 .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 12px 18px; border-bottom: 1px solid var(--line-soft) }
 .modal-head h2 { font-size: 15px; font-weight: 650 }
 .modal-body { overflow: auto; padding: 18px; display: grid; gap: 18px }

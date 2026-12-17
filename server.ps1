@@ -36,8 +36,9 @@ function Say($text, $color = "Gray") { Write-Host "  $text" -ForegroundColor $co
 
 function Get-Status {
     # Returns $null when the app is not answering, otherwise its /status reply.
+    if (-not (Get-XyncProcess $AppPort)) { return $null }
     try {
-        $reply = Invoke-WebRequest "$Url/status" -UseBasicParsing -TimeoutSec 3
+        $reply = Invoke-WebRequest "$Url/status" -UseBasicParsing -TimeoutSec 3 -MaximumRedirection 0
         return $reply.Content | ConvertFrom-Json
     } catch {
         return $null
@@ -45,8 +46,9 @@ function Get-Status {
 }
 
 function Get-QuickTunnel {
+    if (-not (Get-XyncProcess $AppPort)) { return $null }
     try {
-        Invoke-RestMethod "$Url/quick-tunnel" -TimeoutSec 3
+        Invoke-RestMethod "$Url/quick-tunnel" -TimeoutSec 3 -MaximumRedirection 0
     } catch {
         return $null
     }
@@ -78,28 +80,45 @@ function Show-QuickTunnel {
 }
 
 function Get-PortOwner($port) {
-    $connection = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    # An IPv6-only listener can coexist with our IPv4 loopback server.
+    $addresses = @('127.0.0.1', '0.0.0.0', '::')
+    $connection = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalAddress -in $addresses } |
+        Sort-Object { [Array]::IndexOf($addresses, $_.LocalAddress) } | Select-Object -First 1
     if ($connection) { return Get-CimInstance Win32_Process -Filter "ProcessId = $($connection.OwningProcess)" }
     return $null
 }
 
-function Test-OurProcess($process) {
-    # Only ever force-stop this app's own processes: our server.py, or ComfyUI started for us on the engine port.
-    if (-not $process -or -not $process.CommandLine) { return $false }
+function Test-OurProcess($process, $port) {
+    # The port alone does not identify this installation. Match the paths
+    # supplied by Start-App and server.py as complete, literal arguments.
+    if ($process.Name -ne 'python.exe' -or -not $process.CommandLine) { return $false }
     $line = $process.CommandLine
-    return ($line -like "*$Root\server.py*") -or ($line -like "*ComfyUI/main.py*" -and $line -like "*--port $EnginePort*")
+    if ($port -eq $AppPort) {
+        $scriptPath = [regex]::Escape((Join-Path $Root 'server.py'))
+        return $line -match ('^(?:"[^"]+"|\S+)\s+(?:-[su]\s+)*(?:"{0}"|{0})(?:\s|$)' -f $scriptPath)
+    }
+    $config = [regex]::Escape((Join-Path $Root '.runtime\comfy_node_paths.yaml'))
+    return $port -eq $EnginePort -and $line -match '\sComfyUI/main\.py\s' -and
+        $line -match "\s--port\s+$EnginePort(?:\s|$)" -and
+        $line -match ('\s--extra-model-paths-config\s+(?:"{0}"|{0})(?:\s|$)' -f $config)
 }
 
-function Stop-Leftovers {
-    foreach ($port in $AppPort, $EnginePort) {
-        $owner = Get-PortOwner $port
-        if (-not $owner) { continue }
-        if (Test-OurProcess $owner) {
-            Say "Force-stopping leftover process $($owner.ProcessId) on port $port."
-            Stop-Process -Id $owner.ProcessId -Force -ErrorAction SilentlyContinue
-        } else {
-            Say "Port $port is used by another program ($($owner.Name), PID $($owner.ProcessId)). Not touching it." Yellow
-        }
+function Get-XyncProcess($port, [switch]$FailIfOccupied) {
+    $owner = Get-PortOwner $port
+    if (-not $owner) { return $null }
+    if (Test-OurProcess $owner $port) { return $owner }
+    if ($FailIfOccupied) {
+        throw "Port $port is used by another program ($($owner.Name), PID $($owner.ProcessId))."
+    }
+    return $null
+}
+
+function Stop-Leftover($port) {
+    $owner = Get-XyncProcess $port
+    if ($owner) {
+        Say "Force-stopping leftover process $($owner.ProcessId) on port $port."
+        Stop-Process -Id $owner.ProcessId -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -113,17 +132,18 @@ function Wait-Until($seconds, [scriptblock]$condition) {
 }
 
 function Start-App {
-    if (Get-Status) {
+    if (Get-XyncProcess $AppPort -FailIfOccupied) {
+        if (-not (Get-Status)) { throw "Xync is running but not responding. Wait for startup or use restart." }
         Say "Already running at $Url" Green
         if ($QuickTunnel) { Show-QuickTunnel }
         if (-not $NoBrowser) { Start-Process $Url }
         return
     }
-    if (-not (Test-Path $Python)) {
+    if (-not (Test-Path -LiteralPath $Python)) {
         Say "ComfyUI Portable was not found at $ComfyDir. Run Install.bat first." Red
         exit 1
     }
-    Stop-Leftovers   # e.g. an engine left behind by a crash would block the engine port
+    if (Get-XyncProcess $EnginePort -FailIfOccupied) { Stop-Leftover $EnginePort }
     $env:UPSCALE_SKIP_BROWSER = "1"
     $env:UPSCALE_QUICK_TUNNEL = if ($QuickTunnel) { "1" } else { "0" }
     $env:UPSCALE_TUNNEL_LOGIN = if ($NoLogin) { "0" } else { "1" }
@@ -145,20 +165,21 @@ function Start-App {
 }
 
 function Stop-App {
-    $running = Get-Status
-    if (-not $running -and -not (Get-PortOwner $AppPort) -and -not (Get-PortOwner $EnginePort)) {
+    $running = Get-XyncProcess $AppPort
+    if (-not $running -and -not (Get-XyncProcess $EnginePort)) {
         Say "Not running."
         return
     }
     if ($running) {
-        try { Invoke-WebRequest "$Url/shutdown" -Method Post -UseBasicParsing -TimeoutSec 5 | Out-Null } catch { }
+        try { Invoke-WebRequest "$Url/shutdown" -Method Post -UseBasicParsing -TimeoutSec 5 -MaximumRedirection 0 | Out-Null } catch { }
     }
     Say "Stopping..."
-    $stopped = Wait-Until 30 { -not (Get-PortOwner $AppPort) -and -not (Get-PortOwner $EnginePort) }
+    $stopped = Wait-Until 30 { -not (Get-XyncProcess $AppPort) -and -not (Get-XyncProcess $EnginePort) }
     if (-not $stopped) {
         # Older versions have no /shutdown, or the engine is stuck: stop our own processes directly.
-        Stop-Leftovers
-        $stopped = Wait-Until 10 { -not (Get-PortOwner $AppPort) -and -not (Get-PortOwner $EnginePort) }
+        Stop-Leftover $AppPort
+        Stop-Leftover $EnginePort
+        $stopped = Wait-Until 10 { -not (Get-XyncProcess $AppPort) -and -not (Get-XyncProcess $EnginePort) }
     }
     if ($stopped) { Say "Stopped." Green } else { Say "Could not stop everything. Check ports $AppPort and $EnginePort." Red; exit 1 }
 }

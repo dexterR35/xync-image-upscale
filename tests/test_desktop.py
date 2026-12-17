@@ -146,9 +146,9 @@ class UpdateGateTests(unittest.IsolatedAsyncioTestCase):
                 thread.is_alive.return_value = True
                 await self.prepare(busy=True)
         work = asyncio.create_task(self.resume.wait())
-        self.video.tasks.add(work)
+        self.video.tasks["video"] = work
         await self.prepare(busy=True)
-        self.video.tasks.discard(work)
+        del self.video.tasks["video"]
         self.app[server.EXPORTS].active = work
         await self.prepare(busy=True)
         self.resume.set()

@@ -25,11 +25,15 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-from PIL import Image, ImageStat
+from PIL import Image, ImageOps, ImageStat, PngImagePlugin
 
 ROOT = Path(__file__).resolve().parents[1]
+# The embedded interpreter omits the repository root when running this script.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from photo_edits import grayscale_16bit
+
 URL = "http://127.0.0.1:8012"
-Image.MAX_IMAGE_PIXELS = None  # our own results reach 270 MP; Pillow's default limit is 178 MP
 
 # (label, target OUTPUT megapixels or None for the original size, scale)
 CASES = [
@@ -73,7 +77,7 @@ class VramSampler(threading.Thread):
 def gpu_info():
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
-                             capture_output=True, text=True, timeout=5).stdout.strip().split(", ")
+                             capture_output=True, text=True, timeout=5).stdout.splitlines()[0].split(", ")
         return {"name": out[0], "vram": out[1], "driver": out[2]}
     except (OSError, IndexError, subprocess.SubprocessError):
         return {"name": "unknown", "vram": "?", "driver": "?"}
@@ -83,6 +87,14 @@ def newest_input():
     images = [p for p in (ROOT / "input").glob("*.*")
               if not p.name.startswith("protect_") and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
     return max(images, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def load_source(path):
+    with Image.open(path) as opened:
+        source = ImageOps.exif_transpose(opened)
+    if source.mode == "I;16":
+        source, _ = grayscale_16bit(source)
+    return source.convert("RGB")
 
 
 def prepare(source, target_mp, factor):
@@ -102,29 +114,30 @@ def run_case(label, payload, size, factor):
     uploaded = api("/upload", payload, content_type="application/octet-stream")["image"]
     sampler = VramSampler()
     sampler.start()
-    started = time.time()
-    job = api("/jobs", json.dumps({"image": uploaded, "factor": factor, "creativity": 4,
-                                   "notes": "benchmark", "source_name": "benchmark"}).encode())["id"]
+    started = time.monotonic()
     running_since = None
     try:
+        job = api("/jobs", json.dumps({"image": uploaded, "factor": factor, "creativity": 4,
+                                       "notes": "benchmark", "source_name": "benchmark"}).encode())["id"]
         while True:
             state = api("/jobs/" + job)
             if state["state"] == "running" and running_since is None:
-                running_since = time.time()  # time spent behind other people's jobs is not our run time
+                running_since = time.monotonic()  # Exclude time spent behind other jobs.
             if state["state"] in ("complete", "failed", "cancelled"):
                 break
             time.sleep(0.5)
     finally:
         sampler.running = False
     running_since = running_since or started
-    seconds = time.time() - running_since
+    seconds = time.monotonic() - running_since
     row = {"label": label, "factor": factor, "input": f"{in_w} × {in_h}", "wait": round(running_since - started, 1),
            "seconds": round(seconds, 1), "peak_vram_mb": sampler.peak, "status": state["state"]}
     if state["state"] != "complete":
         row["error"] = state.get("message", "")
         return row, None
     out_path = ROOT / "output" / state["name"]
-    with Image.open(out_path) as image:
+    # Only the benchmark's own PNGs can exceed Pillow's default 178 MP limit.
+    with PngImagePlugin.PngImageFile(out_path) as image:
         out_w, out_h = image.size
         expected = (in_w * int(factor), in_h * int(factor))
         small = image.convert("RGB")
@@ -156,8 +169,7 @@ def main():
     path = Path(args.image) if args.image else newest_input()
     if not path or not path.is_file():
         sys.exit("No test image. Pass one with --image.")
-    with Image.open(path) as opened:
-        source = opened.convert("RGB")
+    source = load_source(path)
 
     gpu = gpu_info()
     print(f"GPU: {gpu['name']} ({gpu['vram']}), driver {gpu['driver']}")

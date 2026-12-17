@@ -26,10 +26,6 @@ On Windows 1.0.1, finish your jobs, quit Xync and choose **Repair / update** at 
 
 See [all releases](https://github.com/dexterR35/xync-image-upscale/releases) for checksums and recent Mac builds. Maintainers can [publish a new version with a Git tag](release/README.md).
 
-## Browser edition
-
----
-
 ## 👋 About
 
 - **Upscale** at 1×, 2× or 4× with Kandinsky ImageSR 2.0.
@@ -51,7 +47,7 @@ See the [Windows setup and build guide](windows/README.md) for requirements, opt
 
 1. Double-click **`Install.bat`** (first time only, takes a while: it downloads about 11 GB).
 2. Double-click **`Start Server.bat`**. The app opens in your browser at http://127.0.0.1:8012.
-3. Drop an image on the canvas, pick **2×** or **4×**, and click **Upscale image**.
+3. Drop a still image on the canvas, pick **2×** or **4×**, and click **Upscale image**.
 4. Open **Download** to save the result. Select **Fit size target** for a compact AVIF or WebP, or **Original PNG** for the saved pixels.
 
 That's it. The rest of this page explains each step in more detail.
@@ -97,14 +93,6 @@ Good to know:
 
 ---
 
-## 🧩 ComfyUI workflows
-
-- [`xync-image-upscale.json`](workflows/xync-image-upscale.json): drag into ComfyUI
-- [`xync-image-upscale-api.json`](workflows/xync-image-upscale-api.json): API format
-- [`xync-remove-background-api.json`](workflows/xync-remove-background-api.json): background removal, API format
-
-When **Deblur with upscale** is on, the app places the **Xync DeMoE Deblur** node before or after Kandinsky in the render graph.
-
 ## Video upscale and HDR
 
 Open **Video upscale** from the image workspace. All three presets accept SDR footage. Scale applies to both width and height.
@@ -115,7 +103,7 @@ Open **Video upscale** from the image workspace. All three presets accept SDR fo
 | RelayVSR 4× | 4× each dimension | Source frame rate | Upscales with the 4× RelayVSR model |
 | RTX Video Enhance: HDR | 2× each dimension | Source frame rate on GeForce RTX 20/30 series, 2× on GeForce RTX 40 series and newer | Applies NVIDIA Ultra super resolution and converts SDR to 10-bit BT.2020 HLG HDR |
 
-For example, a 1920 × 1080 clip at 30 fps becomes 3840 × 2160 at 30 fps with RTX HDR on a GeForce RTX 3080 Ti. On a GeForce RTX 4090, frame generation brings the HDR output to 60 fps. [RelayVSR workflow](workflows/xync-video-relayvsr-api.json) · [RTX HDR workflow with frame generation](workflows/xync-video-hdr-api.json)
+For example, a 1920 × 1080 clip at 30 fps becomes 3840 × 2160 at 30 fps with RTX HDR on a GeForce RTX 3080 Ti. On a GeForce RTX 4090, frame generation brings the HDR output to 60 fps.
 
 ### Install video support
 

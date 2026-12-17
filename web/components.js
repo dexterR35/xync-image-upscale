@@ -131,7 +131,10 @@
     get(key, fallback = null) {
       try {
         const raw = localStorage.getItem("xync." + key);
-        return raw == null ? fallback : JSON.parse(raw);
+        const value = raw == null ? null : JSON.parse(raw);
+        if (value == null || (fallback != null &&
+            (typeof value !== typeof fallback || Array.isArray(value) !== Array.isArray(fallback)))) return fallback;
+        return value;
       } catch {
         return fallback;
       }
@@ -144,20 +147,29 @@
   // Centered dialog. Closes on Esc, the close button, or a click outside. Returns {body, close}.
   function modal({title, wide = false, onClose} = {}) {
     const body = el("div", {class: "modal-body"});
-    const close = () => {
-      document.removeEventListener("keydown", onKey);
-      backdrop.remove();
-      onClose?.();
-    };
-    const onKey = (e) => { if (e.key === "Escape") close(); };
-    const dialog = el("div", {class: "modal" + (wide ? " modal--wide" : ""), role: "dialog", "aria-modal": "true", "aria-label": title},
+    const close = () => dialog.close();
+    const dialog = el("dialog", {
+      class: "modal" + (wide ? " modal--wide" : ""), "aria-label": title,
+      onClose: () => { dialog.remove(); onClose?.(); },
+      onClick: e => { if (e.target === dialog) close(); },
+      onKeydown: e => {
+        e.stopPropagation();  // Leave Escape to the dialog, away from workspace shortcuts.
+        if (e.key !== "Tab") return;
+        // The analytics chart adds focusable bars after the dialog opens.
+        const controls = [...dialog.querySelectorAll("button, a[href], input, select, textarea, [tabindex]")]
+          .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
+        const first = controls[0], last = controls.at(-1);
+        if (e.target === (e.shiftKey ? first : last)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        }
+      },
+    },
       el("header", {class: "modal-head"}, el("h2", {text: title}),
         button({icon: "x", variant: "ghost icon", title: "Close", onClick: close})),
       body);
-    const backdrop = el("div", {class: "modal-backdrop", onPointerdown: (e) => { if (e.target === backdrop) close(); }}, dialog);
-    document.addEventListener("keydown", onKey);
-    document.body.append(backdrop);
-    dialog.querySelector("button").focus({preventScroll: true});
+    document.body.append(dialog);
+    dialog.showModal();  // Makes the workspace inert and restores the opener's focus on close.
     return {body, close};
   }
 

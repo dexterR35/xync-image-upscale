@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import io
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -154,8 +155,7 @@ async def engine_options(request):
 
 async def status(request):
     state = request.app[STATE]
-    missing = [name for folder, name in (("diffusion_models", MODEL), ("vae", VAE))
-               if not (COMFY / "ComfyUI" / "models" / folder / name).is_file()]
+    missing = any(Path(entry["path"]).name in (MODEL, VAE) for entry in MODEL_HUB.missing())
     try:
         # engine_options() also confirms the Kandinsky nodes loaded; its values are only needed by job_settings().
         stats, _ = await asyncio.gather(comfy(request, "/system_stats"), engine_options(request))
@@ -179,12 +179,24 @@ def store_upload(data):
         with Image.open(io.BytesIO(data), formats=list(FORMATS)) as image:
             if max(image.size) >= MAX_EDGE:
                 raise web.HTTPBadRequest(text="Reduce the image to under 25,000 pixels on each side before uploading.")
+            if getattr(image, "is_animated", False):
+                raise web.HTTPBadRequest(text="Choose a still image.")
             suffix = FORMATS[image.format]
             image.load()
-            if image.mode not in ("RGB", "RGBA") or image.format in ("AVIF", "BMP") or "transparency" in image.info:
+            # PNG orientation can follow the image data, beyond the header
+            # used for queue dimensions, previews and mask validation.
+            oriented_png = (image.format == "PNG" and "exif" in image.info
+                            and image.getexif().get(274) in range(2, 9))
+            if (oriented_png or image.mode not in ("RGB", "RGBA")
+                    or image.format in ("AVIF", "BMP") or "transparency" in image.info):
                 pixels = ImageOps.exif_transpose(image)
                 profile = pixels.info.get("icc_profile")
-                if pixels.mode == "CMYK" and profile:
+                if pixels.mode == "I;16":
+                    grey, alpha = photo_edits.grayscale_16bit(pixels)
+                    pixels = grey.convert("RGB")
+                    if alpha is not None:
+                        pixels.putalpha(alpha)
+                elif pixels.mode == "CMYK" and profile:
                     try:
                         pixels = ImageCms.profileToProfile(pixels, io.BytesIO(profile), ImageCms.createProfile("sRGB"), outputMode="RGB")
                     except (ImageCms.PyCMSError, OSError, ValueError):
@@ -196,9 +208,9 @@ def store_upload(data):
                     if pixels.mode not in ("RGB", "RGBA", "P"):
                         converted.info.pop("icc_profile", None)
                     pixels = converted
-                filename += ".png"
-                pixels.save(INPUT / filename, "PNG")
-                return filename
+                suffix = ".png"
+            else:
+                pixels = None
     except UnidentifiedImageError:
         raise web.HTTPBadRequest(text="Choose a valid PNG, JPEG, WebP, BMP or AVIF image.")
     except Image.DecompressionBombError:
@@ -206,7 +218,15 @@ def store_upload(data):
     except (OSError, SyntaxError, ValueError):
         raise web.HTTPBadRequest(text="The uploaded image could not be read.")
     filename += suffix
-    (INPUT / filename).write_bytes(data)
+    target = INPUT / filename
+    try:
+        if pixels is None:
+            target.write_bytes(data)
+        else:
+            pixels.save(target, "PNG")
+    except OSError as error:
+        target.unlink(missing_ok=True)
+        raise web.HTTPInsufficientStorage(text="Could not save your input. Check free disk space.") from error
     return filename
 
 
@@ -238,7 +258,11 @@ async def upload_mask(request):
     except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
         raise web.HTTPBadRequest(text="The protection mask could not be read.")
     filename = f"protect_{uuid.uuid4().hex}.png"
-    channel.save(INPUT / filename)
+    try:
+        channel.save(INPUT / filename)
+    except OSError as error:
+        (INPUT / filename).unlink(missing_ok=True)
+        raise web.HTTPInsufficientStorage(text="Could not save your protection mask.") from error
     return web.json_response({"mask": filename})
 
 
@@ -346,12 +370,17 @@ def has_alpha(path):
         return "A" in image.getbands() or "transparency" in image.info
 
 
+def oriented_size(image):
+    # Calling getexif() on a PNG without eXIf would decode the entire image.
+    if "exif" in image.info and image.getexif().get(274) in (5, 6, 7, 8):
+        return image.height, image.width
+    return image.size
+
+
 def check_mask_aspect(source, mask):
     try:
         with Image.open(source) as image, Image.open(mask, formats=["PNG"]) as protected:
-            width, height = image.size
-            if image.getexif().get(274, 1) in (5, 6, 7, 8):
-                width, height = height, width
+            width, height = oriented_size(image)
             scale = max(protected.size) / max(width, height)
             if abs(protected.width - width * scale) > 1 or abs(protected.height - height * scale) > 1:
                 raise web.HTTPBadRequest(text="The mask must match the source image shape.")
@@ -396,35 +425,26 @@ async def submit(request):
             "prompt": graph,
             "extra_data": {"extra_pnginfo": {"upscale_studio": {"notes": notes.strip(), "source_name": source_name}}},
         }
-        if client:
-            # Keep ownership at the server, even if the submitting page navigates
-            # away before receiving its prompt id. Never put the key in PNG metadata.
-            state = request.app[STATE]
-            async with state.setdefault("submit_lock", asyncio.Lock()):
-                records = state.setdefault("image_queue", {})
-                await make_queue_room(request, records, client)
-                result = await comfy(request, "/prompt", prompt)
-                prompt_id = result["prompt_id"]
-                records[prompt_id] = QueueItem(client, {
-                    "id": prompt_id, "created": int(time.time() * 1000), "started": None,
-                    "state": "queued", "ahead": 0, "cancel_requested": False,
-                    "source_name": source_name, "image": image, "source_size": [width, height],
-                    "notes": notes.strip(), **{key: settings.get(key) for key in
-                        ("factor", "checkpoint", "creativity", "chroma_denoise", "deblur_order", "deblur_mode")},
-                })
-        else:
-            result = await comfy(request, "/prompt", prompt)
+        details = {
+            "source_name": source_name, "image": image, "source_size": [width, height],
+            "notes": notes.strip(), **{key: settings.get(key) for key in
+                ("factor", "checkpoint", "creativity", "chroma_denoise", "deblur_order", "deblur_mode")},
+        } if client else {}
+        prompt_id = await enqueue_prompt(request, prompt, source, client, **details)
+    except FileNotFoundError:
+        raise web.HTTPNotFound(text="The source image is no longer available.")
     except (ClientError, TimeoutError):
         raise web.HTTPServiceUnavailable(text="Could not reach ComfyUI. See comfy.log.")
-    track_start(request, result["prompt_id"], kind="upscale", factor=settings["factor"],
+    track_start(request, prompt_id, kind="upscale", factor=settings["factor"],
                 creativity=settings["creativity"], masked="mask" in settings, in_w=width, in_h=height)
-    return web.json_response({"id": result["prompt_id"]})
+    return web.json_response({"id": prompt_id})
 
 
 @dataclass
 class QueueItem:
-    client: str
+    client: str | None
     data: dict
+    source: Path
     missing_since: float | None = None
 
     @property
@@ -441,36 +461,56 @@ def queue_client(request, optional=False):
     return client
 
 
-def queue_item(request, optional=False):
+def queue_item(request, allow_unkeyed=False):
     prompt_id = request.match_info["id"]
     if not re.fullmatch(r"[0-9a-f-]{36}", prompt_id):
         raise web.HTTPNotFound()
     item = request.app[STATE].get("image_queue", {}).get(prompt_id)
-    if item is None and optional:
-        return None  # Older API clients and background removal don't register a queue.
-    if not item or item.client != queue_client(request):
+    if not item or (item.client is None and not allow_unkeyed):
+        raise web.HTTPNotFound()
+    if item.client is not None and item.client != queue_client(request):
         raise web.HTTPNotFound()
     return item
 
 
-async def make_queue_room(request, records, client):
+async def enqueue_prompt(request, prompt, source, client=None, **details):
+    # Track legacy and cutout prompts too, without exposing them in a browser's queue.
+    # Only the server knows the owner. Never put the client key in PNG metadata.
+    state = request.app[STATE]
+    async with state.setdefault("submit_lock", asyncio.Lock()):
+        if not source.is_file():
+            raise web.HTTPNotFound(text="The source image is no longer available.")
+        records = state.setdefault("image_queue", {})
+        evict = await eviction_candidate(request, records, client)
+        result = await comfy(request, "/prompt", prompt)
+        prompt_id = result["prompt_id"]
+        if evict is not None:
+            records.pop(evict, None)
+            state.get("jobs", {}).pop(evict, None)
+        records[prompt_id] = QueueItem(client, {
+            "id": prompt_id, "created": int(time.time() * 1000), "started": None,
+            "state": "queued", "ahead": 0, "cancel_requested": False, **details,
+        }, source)
+        return prompt_id
+
+
+async def eviction_candidate(request, records, client):
     # Prefer the client's oldest completed entry. A tab may have gone away
     # without polling, so confirm stale entries against the engine if necessary.
     candidates = [job for job in records.values() if job.client == client]
-    if len(candidates) < QUEUE_PER_CLIENT:
+    if client is None or len(candidates) < QUEUE_PER_CLIENT:
         if len(records) < QUEUE_TOTAL:
             return
-        candidates = records.values()
+        candidates = list(records.values())
     oldest = next((job for job in candidates if not job.active), None)
     if oldest is None:
-        queue = await comfy(request, "/queue")
-        active = {entry[1] for key in ("queue_running", "queue_pending") for entry in queue[key]}
-        oldest = next((job for job in candidates if job.data["id"] not in active), None)
+        # A missing queue entry can be a transient gap. Use the same history
+        # check and grace period as polling, including final analytics.
+        await refresh_queue(request, candidates, stop_on_terminal=True)
+        oldest = next((job for job in candidates if not job.active), None)
         if oldest is None:
             raise web.HTTPTooManyRequests(text="The queue is full. Wait for a job to finish.")
-    prompt_id = oldest.data["id"]
-    records.pop(prompt_id, None)
-    request.app[STATE].get("jobs", {}).pop(prompt_id, None)
+    return oldest.data["id"]
 
 
 def queue_position(queue, prompt_id):
@@ -517,7 +557,7 @@ def job_result(request, prompt_id, entry):
             "width": width, "height": height}
 
 
-async def job_update(request, prompt_id, queue, item=None):
+async def job_update(request, prompt_id, queue, item):
     # Read the queue *before* history. A prompt finishing between the two
     # snapshots should never be mistaken for a cancelled/vanished prompt.
     if any(row[1] == prompt_id for row in queue["queue_running"]):
@@ -528,11 +568,9 @@ async def job_update(request, prompt_id, queue, item=None):
     history = await comfy(request, "/history/" + prompt_id)
     if prompt_id in history:
         return job_result(request, prompt_id, history[prompt_id])
-    if (item and item.data["cancel_requested"]) or prompt_id in request.app[STATE].get("cancel_requests", ()):
+    if item.data["cancel_requested"]:
         track_finish(request, prompt_id, "cancelled", None)
         return {"state": "cancelled"}
-    if not item:
-        return {"state": "running"}
     # Allow a brief publication gap. A successfully queried engine with no
     # queue or history entry must not show a permanent "running" indicator.
     now = time.monotonic()
@@ -544,7 +582,7 @@ async def job_update(request, prompt_id, queue, item=None):
     return {"state": "failed", "message": "The engine no longer lists this job. Check History for the result."}
 
 
-async def refresh_queue(request, items):
+async def refresh_queue(request, items, *, stop_on_terminal=False):
     state = request.app[STATE]
     async with state.setdefault("queue_refresh", asyncio.Lock()):
         pending = [item for item in items if item.active]
@@ -572,6 +610,8 @@ async def refresh_queue(request, items):
                     if update["state"] not in QUEUE_ACTIVE:
                         item.data.update(ahead=0, cancel_requested=False)
                     item.data.update(update)
+                    if stop_on_terminal and not item.active:
+                        break
         except (ClientError, TimeoutError):
             raise web.HTTPServiceUnavailable(text="ComfyUI disconnected. See comfy.log.")
 
@@ -608,27 +648,19 @@ async def dismiss_job(request):
 
 
 async def job(request):
-    item = queue_item(request, optional=True)
-    if item:
-        await refresh_queue(request, [item])
-        return web.json_response(item.data)
-    try:
-        queue = await comfy(request, "/queue")
-        return web.json_response(await job_update(request, request.match_info["id"], queue))
-    except (ClientError, TimeoutError):
-        raise web.HTTPServiceUnavailable(text="ComfyUI disconnected. See comfy.log.")
+    item = queue_item(request, allow_unkeyed=True)
+    await refresh_queue(request, [item])
+    return web.json_response(item.data)
 
 
 async def cancel(request):
-    item = queue_item(request, optional=True)
+    item = queue_item(request, allow_unkeyed=True)
     prompt_id = request.match_info["id"]
-    if item and not item.active:
+    if not item.active:
         return web.json_response(item.data)
     await cancel_prompt(request, prompt_id)
-    if item and item.active:
+    if item.active:
         item.data["cancel_requested"] = True
-    # A dequeued job never enters ComfyUI history. Poll queue membership to confirm completion.
-    request.app[STATE].setdefault("cancel_requests", deque(maxlen=256)).append(prompt_id)
     return web.json_response({"state": "cancelling"})
 
 
@@ -648,7 +680,7 @@ async def cancel_prompt(request, prompt_id):
 def image_size(path):
     try:
         with Image.open(path) as image:  # reads the header only
-            return image.size
+            return oriented_size(image)
     except Image.DecompressionBombError:
         # Very large results (e.g. 4x of a 17 MP image) exceed Pillow's safety limit; read the PNG header directly.
         try:
@@ -684,11 +716,11 @@ def track_finish(request, prompt_id, status, entry, output=None, error=None):
     }
     if error:
         record["error"] = error
-    if output is not None:
-        out_w, out_h = image_size(output)
-        record.update(out_w=out_w, out_h=out_h, bytes=output.stat().st_size,
-                      out_mp=round(out_w * out_h / 1e6, 2) if out_w else None)
     try:
+        if output is not None:
+            out_w, out_h = image_size(output)
+            record.update(out_w=out_w, out_h=out_h, bytes=output.stat().st_size,
+                          out_mp=round(out_w * out_h / 1e6, 2) if out_w else None)
         with ANALYTICS.open("a", encoding="utf-8") as log:
             log.write(json.dumps(record) + "\n")
     except OSError:
@@ -706,8 +738,9 @@ def summarize_analytics(records, output_dir):
     by_factor = {}
     for factor in ("1", "2", "4"):
         rows = [r for r in done if r.get("factor") == factor]
-        megapixels = sum(r.get("out_mp") or 0 for r in rows)
-        seconds = sum(r.get("run_s") or 0 for r in rows)
+        measured = [r for r in rows if r.get("out_mp") and (r.get("run_s") or 0) > 0]
+        megapixels = sum(r["out_mp"] for r in measured)
+        seconds = sum(r["run_s"] for r in measured)
         by_factor[factor] = {
             "count": len(rows), "avg_run_s": avg(r.get("run_s") for r in rows),
             "avg_out_mp": avg(r.get("out_mp") for r in rows),
@@ -747,16 +780,22 @@ def summarize_analytics(records, output_dir):
 
 def read_analytics():
     try:
-        lines = ANALYTICS.read_text(encoding="utf-8").splitlines()[-5000:]
+        with ANALYTICS.open("rb") as log:
+            lines = deque(log, maxlen=5000)
     except OSError:
         lines = []
     records = []
     for line in lines:
         try:
             record = json.loads(line)
-            if isinstance(record, dict) and isinstance(record.get("time"), str):
-                records.append(record)
-        except ValueError:
+            if not isinstance(record, dict) or not isinstance(record.get("time"), str):
+                continue
+            for key in ("run_s", "queue_s", "out_mp"):
+                value = record.get(key)
+                if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
+                    record[key] = None
+            records.append(record)
+        except (ValueError, OverflowError):
             continue
     return summarize_analytics(records, OUTPUT)
 
@@ -825,7 +864,7 @@ def asset_info(path):
             elif (graph["5"]["inputs"]["images"] == ["8", 0]
                   or graph.get("10", {}).get("inputs", {}).get("image") == ["8", 0]):
                 deblur_order, deblur_mode = "after", mode
-    except (KeyError, TypeError):
+    except (AttributeError, KeyError, TypeError):
         pass
     source_path = (local_file(INPUT, source, INPUT_NAME) or local_file(OUTPUT, input_asset, ASSET_NAME)
                    or local_file(OUTPUT, input_asset, CUTOUT_NAME))
@@ -944,11 +983,9 @@ async def export_asset(request):
     return request.app[EXPORTS].start(path, fmt, sizes[fmt], mode)
 
 
-def remove_asset(path, active_sources=()):
+def remove_asset(path, source, active_sources):
     """Permanently delete an upscale, its background-removed copies, and its source if nothing else uses it."""
     previews.decoded.cache_clear()  # release the in-memory copy before deleting its file
-    info = asset_info(path)
-    source = info["source"] if info else None
     targets = [path] + [p for p in OUTPUT.glob(path.stem.rstrip("_") + "_cutout_*_.png") if CUTOUT_NAME.fullmatch(p.name)]
     for target in targets:
         target.unlink(missing_ok=True)
@@ -977,8 +1014,17 @@ async def delete_asset(request):
         state = request.app[STATE]
         async with state["photo_lock"], state.setdefault("submit_lock", asyncio.Lock()):
             records = state.get("image_queue", {})
-            active_sources = {job.data["image"] for job in records.values() if job.active}
-            removed = await asyncio.to_thread(remove_asset, path, active_sources)
+            info = await asyncio.to_thread(asset_info, path)
+            source = info["source"] if info else None
+            related = [job for job in records.values() if job.active and
+                       (job.source == path or job.source.name == source)]
+            if related:
+                # History can show a completed result before the next queue poll.
+                await refresh_queue(request, related)
+                if any(job.active and job.source == path for job in related):
+                    raise web.HTTPConflict(text="Wait for background removal to finish before deleting this photo.")
+            active_sources = {job.source.name for job in records.values() if job.active}
+            removed = await asyncio.to_thread(remove_asset, path, source, active_sources)
             for prompt_id, item in list(records.items()):
                 if item.data.get("name") in removed:
                     del records[prompt_id]
@@ -1005,9 +1051,11 @@ def render_photo(path, base, mode, settings, preview, strength, face_color=0, cl
         if preview:
             image.thumbnail((1440, 1440), Image.Resampling.LANCZOS)
         if mode in ("retouch", "regions"):
-            edited = image
             if strength or mode == "regions":
                 edited = rsfnet.render(image, base, RETOUCH_MODEL, strength / 100, regions=mode == "regions")
+            else:
+                # Keep the working pixels independent of the file and restore alpha after edits.
+                edited = image if settings else image.convert("RGB")
         else:
             edited = photo_edits.restore(image, COLOR_MODEL, mode == "colorized", cleanup, color_intensity)
         if settings and mode != "regions":
@@ -1194,6 +1242,8 @@ async def cutout(request):
         async with request.app[STATE]["photo_lock"]:
             path = await asyncio.to_thread(background_parent, source, payload.get("source_name", "")[:255])
     item = await asyncio.to_thread(asset_info, path)
+    if item is None:
+        raise web.HTTPNotFound(text="This photo is no longer available.")
     if item["cutout"]:
         return web.json_response({"item": item, "url": "/library/" + item["cutout"]})
     # BiRefNet makes a foreground mask; JoinImageWithAlpha expects ComfyUI's inverted mask convention.
@@ -1208,20 +1258,23 @@ async def cutout(request):
     # Intersect the subject mask with existing opacity; segmentation cannot make
     # a previously transparent pixel visible. Both mask inputs use foreground=1.
     # LoadImage returns a 64x64 empty mask for opaque files; only combine real alpha.
-    with PngImagePlugin.PngImageFile(path) as header:
-        transparent = "A" in header.getbands() or "transparency" in header.info
+    try:
+        with PngImagePlugin.PngImageFile(path) as header:
+            transparent = "A" in header.getbands() or "transparency" in header.info
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        raise web.HTTPNotFound(text="This photo is no longer available.") from error
     if transparent:
         graph["7"] = {"class_type": "InvertMask", "inputs": {"mask": ["1", 1]}}
         graph["8"] = {"class_type": "MaskComposite", "inputs": {
             "destination": ["3", 0], "source": ["7", 0], "x": 0, "y": 0, "operation": "multiply"}}
         graph["4"]["inputs"]["mask"] = ["8", 0]
     try:
-        result = await comfy(request, "/prompt", {"prompt": graph})
+        prompt_id = await enqueue_prompt(request, {"prompt": graph}, path)
     except (ClientError, TimeoutError):
         raise web.HTTPServiceUnavailable(text="Could not reach ComfyUI. See comfy.log.")
     width, height = image_size(path)
-    track_start(request, result["prompt_id"], kind="cutout", in_w=width, in_h=height)
-    return web.json_response({"id": result["prompt_id"], "item": item})
+    track_start(request, prompt_id, kind="cutout", in_w=width, in_h=height)
+    return web.json_response({"id": prompt_id, "item": item})
 
 
 class UpdateGate:
@@ -1308,8 +1361,7 @@ def model_target(entry):
 
 
 MODEL_HUB = ModelHub(COMFY / "ComfyUI" / "models", json.loads((ROOT / "models.json").read_text(encoding="utf-8")),
-                     target=model_target,
-                     present=lambda entry: model_target(entry).is_file() and model_target(entry).stat().st_size == entry["size"])
+                     target=model_target)
 
 
 async def models_status(request):

@@ -68,12 +68,14 @@ namespace Xync
             finally { if (!IsDisposed) ShowUpdateAction(); }
         }
 
-        private async Task<bool> WorkspaceIdle()
+        private async Task<bool> WorkspaceIdle(int timeoutMs = 3000)
         {
-            if (closing || !loaded || downloads.Count != 0) return false;
+            if (!loaded || downloads.Count != 0) return false;
             var query = view.ExecuteScriptAsync("!document.querySelector('#canvas-progress:not([hidden]), " +
+                "#photo-progress:not([hidden]), #export-mode:disabled, " +
                 ".xync-models--busy, .queue-job[data-state=running], .queue-job[data-state=queued]')");
-            return await Task.WhenAny(query, Task.Delay(3000)) == query && await query == "true";
+            return await Task.WhenAny(query, Task.Delay(timeoutMs)) == query && await query == "true" &&
+                   downloads.Count == 0;
         }
 
         private async void InstallUpdate()

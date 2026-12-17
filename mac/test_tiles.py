@@ -55,6 +55,15 @@ class TileTests(unittest.TestCase):
             self.assertEqual(values, sorted(values))
             self.assertTrue(0 < values[38] < 255)
 
+    def test_feather_roundoff_does_not_double_inference_for_fully_protected_tiles(self):
+        image = Image.new("RGB", (71, 41), "white")
+        # A separable FP32 Gaussian blur can leave a uniform white mask just below 1.
+        mask = torch.full((41, 71), 1 - 8 * torch.finfo(torch.float32).eps)
+        with patch.object(k, "protect_mask", return_value=mask):
+            result, levels = self.run_tiles(image, mask="mask.png", creativity_protect=0)
+        self.assertEqual(levels, [0] * 6)
+        self.assertIsNone(result.getbbox())
+
     def test_failure_does_not_substitute_pixels(self):
         with patch.object(k, "VAE", side_effect=RuntimeError("MPS unavailable")):
             with self.assertRaisesRegex(RuntimeError, "MPS unavailable"):

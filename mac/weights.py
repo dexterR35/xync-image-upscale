@@ -45,7 +45,7 @@ def stamp(path):
         if path.is_symlink() or not path.is_file():
             return None
         s = path.stat()
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
         return None
     return s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
 
@@ -96,8 +96,13 @@ class Store:
         for spec in self.specs:
             self.file, self.message = spec.name, "Checking models…"
             path = self.path / spec.name
-            if await verified(path, spec):
-                self.good[spec] = stamp(path)
+            try:
+                if await verified(path, spec):
+                    self.good[spec] = stamp(path)
+            except OSError as error:
+                # Leave unreadable weights unavailable for a user-initiated retry.
+                # An optional DeMoE file must not prevent the Metal probe.
+                logging.warning("Could not verify %s: %s", spec.name, error)
         self.file = self.message = ""
         self.state = "idle" if any(self.missing()) else "done"
 

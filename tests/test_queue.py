@@ -167,6 +167,100 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.finish(other)
         self.assertEqual((await self.queue())[0]["state"], "complete")
 
+    def test_partial_analytics_log_uses_only_paired_measurements_for_speed(self):
+        complete = {"kind": "upscale", "status": "complete", "time": "2026-01-01", "factor": "2"}
+        records = [{**complete, "run_s": 2, "out_mp": 6}, {**complete, "out_mp": 12},
+                   {**complete, "run_s": 3}, {**complete, "run_s": "unknown", "out_mp": 1}]
+        server.ANALYTICS.write_bytes(b"\n".join(json.dumps(r).encode() for r in records) + b"\n{\xff")
+        summary = server.read_analytics()
+        self.assertEqual(summary["totals"]["upscales"], 4)
+        self.assertEqual(summary["totals"]["output_mp"], 19)
+        self.assertEqual(summary["by_factor"]["2"]["mp_per_s"], 3)
+
+    async def test_dismissed_job_cannot_be_polled_or_cancelled_as_a_legacy_job(self):
+        job = await self.submit()
+        self.finish(job)
+        await self.queue()
+        self.assertEqual((await self.client.delete(f"/queue/{job}", headers=OWNER)).status, 200)
+        self.comfy.reset_mock()
+        self.assertEqual((await self.client.get(f"/jobs/{job}")).status, 404)
+        self.assertEqual((await self.client.post(f"/jobs/{job}/cancel")).status, 404)
+        self.comfy.assert_not_called()
+        self.cancel.assert_not_awaited()
+
+    async def test_failed_submission_does_not_evict_a_finished_job(self):
+        job = await self.submit()
+        self.finish(job)
+        previous = await self.queue()
+        with patch.object(server, "QUEUE_PER_CLIENT", 1):
+            self.comfy.side_effect = TimeoutError()
+            await self.submit(expected=503)
+        self.assertEqual(await self.queue(), previous)
+
+    async def test_automatic_eviction_waits_for_confirmed_completion(self):
+        with patch.object(server, "QUEUE_PER_CLIENT", 1):
+            job = await self.submit()
+            entry = self.pending.pop()
+            # The engine may briefly show neither a queue entry nor a history entry.
+            await self.submit(expected=429)
+            self.running.append(entry)
+            current, = await self.queue()
+            self.assertEqual((current["id"], current["state"]), (job, "running"))
+            self.finish(job)
+            replacement = await self.submit()
+            self.assertEqual([entry["id"] for entry in await self.queue()], [replacement])
+            self.assertEqual(json.loads(server.ANALYTICS.read_text())["status"], "complete")
+
+    async def test_legacy_job_retains_source_then_reports_disappearance(self):
+        job = await self.submit()
+        result = self.finish(job)
+        await self.queue()
+        legacy = await self.submit({})
+        self.assertEqual((await self.client.delete(f"/library/{result.name}")).status, 200)
+        self.assertTrue((server.INPUT / self.image).is_file())
+        self.assertEqual(await self.queue(), [])
+        self.pending.clear()
+        state = await (await self.client.get(f"/jobs/{legacy}")).json()
+        self.assertEqual(state["state"], "queued")
+        self.state["image_queue"][legacy].missing_since -= 20
+        state = await (await self.client.get(f"/jobs/{legacy}")).json()
+        self.assertEqual(state["state"], "failed")
+
+    async def request_cutout(self, result):
+        with patch.object(server, "COMFY", server.INPUT.parent):
+            bg = server.COMFY / "ComfyUI" / "models" / "background_removal" / server.BG_MODEL
+            bg.parent.mkdir(parents=True)
+            bg.touch()
+            return await self.client.post(f"/library/{result.name}/cutout")
+
+    async def test_cutout_lost_parent_before_submission(self):
+        result = self.finish(await self.submit())
+        await self.queue()
+        info = server.asset_info(result)
+
+        def deleted_after_read(path):
+            path.unlink()
+            return info
+
+        with patch.object(server, "asset_info", side_effect=deleted_after_read):
+            response = await self.request_cutout(result)
+        self.assertEqual(response.status, 404)
+        self.assertFalse(self.pending)
+
+    async def test_cutout_holds_parent_until_cancelled(self):
+        job = await self.submit()
+        result = self.finish(job)
+        await self.queue()
+        response = await self.request_cutout(result)
+        self.assertEqual(response.status, 200)
+        cutout = (await response.json())["id"]
+        self.assertEqual((await self.client.delete(f"/library/{result.name}")).status, 409)
+        self.assertTrue(result.exists())
+        self.assertEqual((await self.client.post(f"/jobs/{cutout}/cancel")).status, 200)
+        self.pending.clear()
+        self.assertEqual((await self.client.delete(f"/library/{result.name}")).status, 200)
+        self.assertFalse(result.exists())
+
     async def test_engine_disconnected_is_retryable_but_engine_exit_is_final(self):
         job = await self.submit()
         self.state["engine"] = Mock()
@@ -191,6 +285,15 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["id"] for item in await self.queue()], [other])
         source = await self.client.get(f"/queue/{other}/source", headers=OWNER)
         self.assertEqual(await source.read(), self.raw)
+
+    async def test_delete_unpolled_result_removes_its_job_and_unused_source(self):
+        job = await self.submit()
+        result = self.finish(job)
+        response = await self.client.delete(f"/library/{result.name}")
+        self.assertEqual(response.status, 200)
+        self.assertFalse((server.INPUT / self.image).exists())
+        self.assertEqual(await self.queue(), [])
+        self.assertEqual(json.loads(server.ANALYTICS.read_text())["status"], "complete")
 
     async def test_navigation_during_submit_still_records_the_job(self):
         accepted = asyncio.Event()

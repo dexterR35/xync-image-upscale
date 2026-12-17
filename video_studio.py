@@ -89,12 +89,23 @@ def clip_info(source):
         if not clip.streams.video:
             raise ValueError("This file has no video stream.")
         stream = clip.streams.video[0]
+        if not stream.width or not stream.height:
+            raise ValueError("This video has no readable frame dimensions.")
         duration = stream.duration * stream.time_base if stream.duration else (clip.duration or 0) / av.time_base
         return {
             "width": stream.width, "height": stream.height, "duration": float(duration),
             "fps": float(stream.average_rate or stream.guessed_rate or 0),
             "hdr": stream.codec_context.color_trc in HDR_TRANSFERS,
         }
+
+
+async def source_info(path):
+    try:
+        return await asyncio.to_thread(clip_info, path)
+    except (FileNotFoundError, PermissionError) as error:
+        raise web.HTTPNotFound(text="The original clip is unavailable.") from error
+    except (OSError, ValueError, av.FFmpegError) as error:
+        raise web.HTTPBadRequest(text="The original clip could not be read. Upload it again.") from error
 
 
 def source_file(directory, name):
@@ -206,7 +217,7 @@ class VideoStudio:
         self.engine = engine
         self.interrupt = interrupt
         self.jobs = {}
-        self.tasks = set()
+        self.tasks = {}
         self.export_processes = {}
         self.reserved_upload_bytes = 0
         self.lock = asyncio.Lock()
@@ -336,15 +347,15 @@ class VideoStudio:
                 fps_factor = hdr_preset(stats["devices"])["fps_factor"]
         except (ClientError, TimeoutError) as error:
             raise web.HTTPServiceUnavailable(text="ComfyUI is still starting. See comfy.log.") from error
-        info = await asyncio.to_thread(clip_info, path)
+        info = await source_info(path)
         if info["hdr"]:
             raise web.HTTPBadRequest(text="These video modes expect an SDR source.")
         job_id = uuid4().hex
         record = {"state": "queued", "cancel_requested": False, "done": 0, "total": 0}
         self.jobs[job_id] = record
         task = asyncio.create_task(self.run(request, job_id, path, name, mode, ffmpeg, fps_factor))
-        self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
+        self.tasks[job_id] = task
+        task.add_done_callback(lambda _: self.tasks.pop(job_id, None))
         return web.json_response({"id": job_id}, status=202)
 
     async def job(self, request):
@@ -355,8 +366,11 @@ class VideoStudio:
             if re.fullmatch(r"[0-9a-f]{32}", job_id):
                 for mode in VIDEO_MODES:
                     path = self.outputs / "video" / f"Video_{mode}_{job_id}.mp4"
-                    if path.is_file():
-                        asset = await asyncio.to_thread(video_asset, path, self.inputs, path.stat().st_mtime_ns)
+                    if path.is_file() and not path.is_symlink():
+                        try:
+                            asset = await asyncio.to_thread(video_asset, path, self.inputs, path.stat().st_mtime_ns)
+                        except (OSError, ValueError, av.FFmpegError):
+                            continue
                         return web.json_response({"state": "complete", "url": asset["url"], "asset": asset})
             raise web.HTTPNotFound(text="This video job is no longer available.")
         return web.json_response(record)
@@ -368,6 +382,11 @@ class VideoStudio:
             raise web.HTTPNotFound()
         if record["state"] in ACTIVE:
             record["cancel_requested"] = True
+            if record["state"] == "queued":
+                # Don't wait for the previous full clip to finish to release this job.
+                record["state"] = "cancelled"
+                if task := self.tasks.get(job_id):
+                    task.cancel()
             process = self.export_processes.get(job_id)
             if process is not None:
                 self.stop_export(process)
@@ -391,7 +410,7 @@ class VideoStudio:
         if path is None:
             raise web.HTTPNotFound(text="The original clip is unavailable.")
         if "info" in request.query:
-            info = await asyncio.to_thread(clip_info, path)
+            info = await source_info(path)
             return web.json_response({"source": path.name, **info})
         return web.FileResponse(path)
 
@@ -410,8 +429,15 @@ class VideoStudio:
 
     async def delete_result(self, request):
         path = self.result_path(request)
-        path.unlink(missing_ok=True)
-        path.with_suffix(".json").unlink(missing_ok=True)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:
+            raise web.HTTPConflict(text="The video is in use. Try again in a moment.") from error
+        self.jobs.pop(path.stem.rsplit("_", 1)[1], None)
+        try:
+            path.with_suffix(".json").unlink(missing_ok=True)
+        except OSError:
+            logging.warning("Could not remove metadata for deleted video %s", path.name)
         return web.Response(status=204)
 
     async def thumbnail(self, request):
@@ -424,9 +450,13 @@ class VideoStudio:
         return web.Response(body=image, content_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
     async def cleanup(self, app):
-        for task in self.tasks:
+        for job_id, task in self.tasks.items():
+            # Signal plan_parts too, since cancelling to_thread does not stop its decoder.
+            record = self.jobs.get(job_id)
+            if record and record["state"] in ACTIVE:
+                record["cancel_requested"] = True
             task.cancel()
-        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await asyncio.gather(*self.tasks.values(), return_exceptions=True)
 
     async def wait_for_part(self, request, prompt_id, record):
         interrupted = False
@@ -485,12 +515,15 @@ class VideoStudio:
                         if path.parent != folder or path.suffix != ".mp4":
                             raise RuntimeError("ComfyUI returned an unexpected video path.")
                         seconds = await asyncio.to_thread(encoded_part, path, frames, mode)
+                        if record["cancel_requested"]:
+                            return
                         manifest.extend([f"file '{path.name}'", f"duration {seconds:.9f}"])
                         record["done"] = index + 1
                     record["state"] = "saving"
                     cut_list = folder / "join.ffconcat"
                     cut_list.write_text("\n".join(manifest) + "\n", encoding="ascii")
-                    combined = folder / "joined.mp4"
+                    destination = self.outputs / "video" / f"Video_{mode}_{job_id}.mp4"
+                    combined = folder / destination.name
                     process = await asyncio.create_subprocess_exec(
                         ffmpeg, "-nostdin", "-v", "error", "-f", "concat", "-safe", "1", "-i", str(cut_list),
                         "-i", str(source), "-map", "0:v:0", "-map", "1:a?", "-c:v", "copy", "-c:a", "aac",
@@ -515,13 +548,20 @@ class VideoStudio:
                     await asyncio.to_thread(encoded_part, combined, sum(part[2] for part in parts), mode)
                     if record["cancel_requested"]:
                         return
-                    destination = self.outputs / "video" / f"Video_{mode}_{job_id}.mp4"
-                    destination.parent.mkdir(exist_ok=True)
                     metadata = combined.with_suffix(".json")
                     metadata.write_text(json.dumps({"source": source.name, "source_name": source_name}), encoding="utf-8")
-                    combined.replace(destination)
-                    metadata.replace(destination.with_suffix(".json"))
-                    asset = await asyncio.to_thread(video_asset, destination, self.inputs, destination.stat().st_mtime_ns)
+                    asset = await asyncio.to_thread(video_asset, combined, self.inputs, combined.stat().st_mtime_ns)
+                    if record["cancel_requested"]:
+                        return
+                    # Publish the MP4 last so History never sees a result without its source metadata.
+                    destination.parent.mkdir(exist_ok=True)
+                    sidecar = destination.with_suffix(".json")
+                    metadata.replace(sidecar)
+                    try:
+                        combined.replace(destination)
+                    except OSError:
+                        sidecar.unlink(missing_ok=True)
+                        raise
                     record.update(state="complete", url=asset["url"], asset=asset)
         except Exception as error:
             logging.exception("Video job %s failed", job_id)

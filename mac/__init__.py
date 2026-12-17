@@ -1,1 +1,1 @@
-"""Xync Upscale for Intel Macs."""
+"""Xync Upscale for Intel and Apple silicon Macs."""

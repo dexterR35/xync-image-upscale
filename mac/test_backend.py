@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient, TestServer, unused_port
-from PIL import Image
+from PIL import Image, ImageCms
 
 from mac import backend
 from mac.launch import secure
@@ -101,6 +101,35 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
                 return job
             await asyncio.sleep(.01)
         self.fail(f"Expected {state}, got {job}")
+
+    async def test_preserve_16_bit_grayscale_range_and_exact_transparency_key(self):
+        source = Image.new("I;16", (5, 1))
+        source.putdata([0, 16384, 32768, 32769, 65535])
+        for key in (None, 32768, 0):
+            with self.subTest(key=key):
+                data = io.BytesIO()
+                source.save(data, format="PNG", transparency=key)
+                response = await self.client.post("/upload", data=data.getvalue())
+                self.assertEqual(response.status, 200)
+                with Image.open(self.root / "input" / (await response.json())["image"]) as image:
+                    self.assertEqual(image.mode, "RGB" if key is None else "RGBA")
+                    self.assertEqual(image.getchannel("R").tobytes(), bytes([0, 64, 128, 128, 255]))
+                    if key is not None:
+                        expected = [255] * 5
+                        expected[0 if key == 0 else 2] = 0
+                        self.assertEqual(image.getchannel("A").tobytes(), bytes(expected))
+
+    async def test_color_profile_conversion_keeps_keyed_transparency(self):
+        source = Image.new("RGB", (2, 1))
+        source.putdata([(42, 22, 80), (42, 22, 81)])
+        profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        data = io.BytesIO()
+        source.save(data, format="PNG", transparency=(42, 22, 80), icc_profile=profile)
+        response = await self.client.post("/upload", data=data.getvalue())
+        self.assertEqual(response.status, 200)
+        with Image.open(self.root / "input" / (await response.json())["image"]) as image:
+            self.assertEqual(image.getchannel("A").tobytes(), bytes([0, 255]))
+            self.assertNotIn("icc_profile", image.info)
 
     async def test_updates_wait_for_queue_and_block_new_work_until_released(self):
         first = await self.submit()

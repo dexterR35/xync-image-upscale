@@ -194,7 +194,12 @@ namespace Xync
                         else e.Cancel = true;
                     }
                 }
-                finally { pending.Complete(); }
+                finally
+                {
+                    // A cancelled Save dialog may never start a download or fire StateChanged.
+                    if (e.Cancel) downloads.Remove(download);
+                    pending.Complete();
+                }
             }));
         }
 
@@ -208,19 +213,20 @@ namespace Xync
             await Task.Yield();
             if (loaded && !Program.SmokeTest && !restartingForUpdate)
             {
+                bool idle = false;
                 try
                 {
-                    var query = view.ExecuteScriptAsync("!!document.querySelector('#canvas-progress:not([hidden]), " +
-                        ".xync-models--busy, .queue-job[data-state=running], .queue-job[data-state=queued]')");
-                    if (await Task.WhenAny(query, Task.Delay(1000)) == query && await query == "true" &&
-                        MessageBox.Show(this, "Close Xync Upscale and cancel the current work?", Program.Title,
-                            MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                    {
-                        closing = false;
-                        return;
-                    }
+                    // The current page cannot see background video jobs or model downloads
+                    // started before switching tools. Ask the same engine gate used by updates.
+                    idle = await WorkspaceIdle(1000) && (engine.Exited || await engine.UpdateState("status", lifetime.Token));
                 }
                 catch (Exception ex) { Program.Log("Closing workspace: " + ex.Message); }
+                if (!idle && MessageBox.Show(this, "Close Xync Upscale? Any unfinished work and downloads will be cancelled.",
+                    Program.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                {
+                    closing = false;
+                    return;
+                }
             }
             lifetime.Cancel();
             Hide();

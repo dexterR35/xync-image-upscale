@@ -174,7 +174,7 @@ function updateControls() {
   creativity.disabled = processing || masked;
   baseCreativity.disabled = processing || !masked;
   protectCreativity.disabled = processing || !masked;
-  feather.disabled = processing || !masked;
+  feather.disabled = processing || !masked || tool !== "upscale";
   editMask.disabled = processing || previewLoading || !file || !masked;
   editMask.textContent = editingMask ? "Done painting" : "Paint mask";
   editMask.setAttribute("aria-pressed", String(editingMask));
@@ -206,7 +206,11 @@ function updateControls() {
 }
 
 function formatDimensions() {
-  if (!original.naturalWidth || stage.hidden) return;
+  if (!original.naturalWidth || stage.hidden) {
+    byId("target-size").textContent = "—";
+    byId("run-estimate").textContent = "";
+    return;
+  }
   const width = originalPixels?.width || original.naturalWidth;
   const height = originalPixels?.height || original.naturalHeight;
   const rw = resultPixels?.width || result.naturalWidth;
@@ -218,7 +222,8 @@ function formatDimensions() {
     : rw + " × " + rh;
   byId("dimensions").textContent = !file && result.hidden ? width + " × " + height + " px"
     : width + " × " + height + " → " + target + " px";
-  const useOriginal = result.hidden || (deblurring && !deblurAsset());
+  // The sidebar estimates the next operation. The canvas describes the displayed result.
+  const useOriginal = tool === "upscale" || result.hidden || (deblurring && !deblurAsset());
   const outW = useOriginal ? width * (file ? factor : 1) : rw;
   const outH = useOriginal ? height * (file ? factor : 1) : rh;
   byId("target-size").textContent = "Output " + outW + " × " + outH;
@@ -332,6 +337,7 @@ function setMaskEditing(value) {
   byId("mask-tools").hidden = !value;
   preview.classList.toggle("editing-mask", value);
   dropzone.classList.toggle("painting-mask", value);
+  drawPreview();
   if (value && matchMedia("(max-width: 700px)").matches) preview.scrollIntoView({block: "start"});
   updateControls();
 }
@@ -502,7 +508,7 @@ async function checkEngine() {
     const info = await json("/status");
     byId("int8-option").hidden = !info.int8;
     if (info.ready && !info.int8) byId("use-int8").checked = false;
-    if (ready !== info.ready && file && !busy && !previewLoading && download.hidden) {
+    if (tool === "upscale" && ready !== info.ready && file && !busy && !previewLoading && download.hidden) {
       statusText.textContent = info.ready ? "Ready to upscale" : "Waiting for the engine";
     }
     ready = info.ready;
@@ -553,6 +559,7 @@ function setBusy(operation, message, elapsedMs = 0) {
   for (const element of form.elements) element.disabled = Boolean(busy);
   picker.disabled = Boolean(busy);
   showCanvasLoading(message, Boolean(busy), elapsedMs);
+  if (!busy) drawPreview();
   updateControls();
 }
 
@@ -579,8 +586,10 @@ async function requestCancel(id) {
   try {
     await imageQueue.cancel(id);
   } catch (error) {
-    if (activeJob?.id !== id) return;
+    if (activeJob?.id !== id || activeJob.completing) return;
     activeJob.cancelled = false;
+    // The next poll should restart progress tracking even if the state is still running.
+    upscaleProgress.phase = undefined;
     cancelRun.disabled = false;
     cancelRun.lastChild.textContent = "Cancel";
     statusText.textContent = error.message || "Cancellation failed. Try again.";
@@ -626,6 +635,7 @@ form.addEventListener("submit", async (event) => {
     if (masked) {
       updateLoadingMessage("Preparing protection mask…");
       options.mask = await uploadMask();
+      if (run.cancelled) throw new Cancelled();
     }
     setUpscalePhase("queue");
     updateLoadingMessage("Queueing upscale…");
@@ -798,7 +808,8 @@ async function restoreJob(job) {
     if (url && url !== sourceUrl) URL.revokeObjectURL(url);
     finishPreview(current);
   }
-  if (current !== selection) return;
+  // A slow source download can finish after the user has switched to another tool.
+  if (current !== selection || tool !== "upscale") return;
   activeJob = {id: job.id, cancelled: false};
   setBusy("upscale", "Checking upscale…", Math.max(0, Date.now() - job.created));
   updateCanvasJob(job);
@@ -829,7 +840,7 @@ imageQueue.connect({
 
 cancelRun.addEventListener("click", cancelJob);
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && busy && activeJob) cancelJob();
+  if (event.key === "Escape" && !event.repeat && busy && activeJob) cancelJob();
 });
 
 picker.addEventListener("change", () => {
@@ -965,7 +976,7 @@ async function deleteAsset(item, tile) {
     setTimeout(() => frame.querySelector(":scope > .confirm")?.remove(), 3500);
     return;
   }
-  UI.store.set(HISTORY_CACHE, UI.store.get(HISTORY_CACHE, []).filter((cached) => cached.name !== item.name));
+  UI.store.set(HISTORY_CACHE, UI.store.get(HISTORY_CACHE, []).filter((cached) => cached?.name !== item.name));
   imageQueue.refresh();
   tile.classList.add("removing");
   setTimeout(() => tile.remove(), 300);

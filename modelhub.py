@@ -17,6 +17,7 @@ import urllib.request
 from pathlib import Path
 
 CHUNK = 4 * 1024 * 1024
+SPACE_CHECK_BYTES = 64 * 1024 * 1024
 HEADROOM = 1024 ** 3  # keep 1 GB free on the disk
 
 
@@ -32,8 +33,24 @@ class ModelHub:
         self.state = {"state": "idle", "file": None, "done": 0, "total": 0, "message": ""}
 
     def _default_present(self, entry):
-        path = self.models_dir / entry["path"]
-        return path.is_file() and (not entry.get("size") or path.stat().st_size == entry["size"])
+        path = Path(self._target(entry))
+        try:
+            return path.is_file() and (not entry.get("size") or path.stat().st_size == entry["size"])
+        except OSError:
+            return False
+
+    def _remaining(self, entry, *, disk=False):
+        size = entry.get("size") or 0
+        target = Path(self._target(entry))
+        partial = target.with_name(target.name + ".download")
+        try:
+            saved = partial.stat().st_size
+        except OSError:
+            return size
+        # An oversized partial will be truncated and downloaded again in place.
+        if saved > size:
+            return 0 if disk else size
+        return size - saved
 
     def missing(self):
         return [entry for entry in self.entries if not self._present(entry)]
@@ -48,8 +65,21 @@ class ModelHub:
             **state,
             "models": [{"name": Path(e["path"]).name, "size": e.get("size"), "present": e not in missing} for e in self.entries],
             "missing": len(missing),
-            "missing_bytes": sum(e.get("size") or 0 for e in missing),
+            "missing_bytes": sum(self._remaining(e) for e in missing),
         }
+
+    def _disk_requirements(self, todo):
+        # The app-specific models and ComfyUI may live on different drives.
+        volumes = {}
+        for entry in todo:
+            directory = Path(self._target(entry)).absolute().parent
+            while not directory.exists() and directory != directory.parent:
+                directory = directory.parent
+            device = directory.stat().st_dev
+            needed = volumes.get(device, (directory, 0))[1] + self._remaining(entry, disk=True)
+            volumes[device] = (directory, needed)
+        for directory, need in volumes.values():
+            yield need, shutil.disk_usage(directory).free
 
     def start(self):
         with self.lock:
@@ -59,19 +89,19 @@ class ModelHub:
             if not todo:
                 self.state = {"state": "done", "file": None, "done": 0, "total": 0, "message": "All models are installed."}
                 return
-            need = 0
-            for entry in todo:
-                target = Path(self._target(entry))
-                partial = target.with_name(target.name + ".download")
-                size = entry.get("size") or 0
-                saved = partial.stat().st_size if partial.is_file() else 0
-                need += size - saved if saved <= size else size
-            free = shutil.disk_usage(self.models_dir if self.models_dir.exists() else self.models_dir.anchor).free
-            if need and free < need + HEADROOM:
-                self.state = {"state": "error", "file": None, "done": 0, "total": need,
-                              "message": f"Not enough disk space: needs {need / 1e9:.1f} GB, {free / 1e9:.1f} GB free."}
+            try:
+                for need, free in self._disk_requirements(todo):
+                    if need and free < need + HEADROOM:
+                        self.state = {"state": "error", "file": None, "done": 0, "total": need,
+                                      "message": f"Not enough disk space: needs {need / 1e9:.1f} GB, {free / 1e9:.1f} GB free."}
+                        return
+            except OSError as error:
+                self.state = {"state": "error", "file": None, "done": 0, "total": 0,
+                              "message": f"Could not check free disk space: {error}"}
                 return
-            self.state = {"state": "downloading", "file": None, "done": 0, "total": need, "message": ""}
+            # _download counts whole files, including the bytes saved before a restart.
+            total = sum(e.get("size") or 0 for e in todo)
+            self.state = {"state": "downloading", "file": None, "done": 0, "total": total, "message": ""}
             self.thread = threading.Thread(target=self._run, args=(todo,), daemon=True)
             self.thread.start()
 
@@ -108,7 +138,16 @@ class ModelHub:
                 last = 0.0
                 with part.open(mode) as out:
                     done = offset
+                    next_check = done + SPACE_CHECK_BYTES
                     while chunk := response.read(CHUNK):
+                        if expected and done + len(chunk) > expected:
+                            raise ValueError(f"{target.name}: download exceeds the expected size. Try again.")
+                        if done >= next_check:
+                            # Video and image downloads can share the same disk.
+                            needed = expected - done if expected else len(chunk)
+                            if shutil.disk_usage(target.parent).free < HEADROOM + needed:
+                                raise OSError("Not enough disk space. Free some space and try again to resume.")
+                            next_check = done + SPACE_CHECK_BYTES
                         out.write(chunk)
                         done += len(chunk)
                         if time.monotonic() - last > 0.5:

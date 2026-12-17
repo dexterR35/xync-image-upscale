@@ -237,11 +237,12 @@
       else if (loading || next == null) return;
       const request = generation;
       loading = true;
+      // A user selection made while this page is loading must win.
+      if (fresh) select(fresh);
       status.textContent = "Loading…";
       try {
         const page = await fetchPage(reset ? 0 : next);
         if (request !== generation) return;
-        if (fresh) select(fresh);
         render(page.items, !reset, fresh);
         if (reset && cacheKey) UI.store.set(cacheKey, page.items);
         next = page.next;
@@ -283,7 +284,7 @@
     list.addEventListener("scroll", fill, {passive: true});
     window.addEventListener("resize", fill);
     setOpen(open);
-    if (cacheKey) render(UI.store.get(cacheKey, []));
+    if (cacheKey) render(UI.store.get(cacheKey, []).filter(item => typeof item?.name === "string"));
     return {load, select, status};
   }
 

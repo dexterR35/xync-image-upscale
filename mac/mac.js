@@ -80,7 +80,11 @@
     maskUnavailable = false;
     maskHasPaint = false;
     maskContext.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
-    if (!item.mask) return;
+    if (!item.mask) {
+      // The shared history view checks the previous selection's Protect state.
+      if (item.creativity != null) creativity.value = item.creativity;
+      return;
+    }
     baseCreativity.value = item.creativity;
     protectCreativity.value = item.creativity_protect;
     feather.value = item.feather_px;

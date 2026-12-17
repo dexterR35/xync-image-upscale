@@ -54,6 +54,8 @@ if ($Desktop) {
 }
 if (-not $ComfyDir) { $ComfyDir = Join-Path $Root "..\ComfyUI_windows_portable_nvidia\ComfyUI_windows_portable" }
 $ComfyDir = [IO.Path]::GetFullPath($ComfyDir)
+if ($ComfyDir.TrimEnd('\') -eq [IO.Path]::GetPathRoot($ComfyDir).TrimEnd('\')) { throw "Choose a ComfyUI Portable folder below the drive root." }
+$ComfyDir = $ComfyDir.TrimEnd('\')
 $Downloads = Join-Path $Root ".install"
 $Python = Join-Path $ComfyDir "python_embeded\python.exe"
 $pip = @("-s", "-m", "pip")
@@ -141,12 +143,14 @@ function Get-File($url, $target, $sha, [long]$size = 0, $source = $null) {
     $part = "$target.part"
     [IO.Directory]::CreateDirectory((Split-Path $target)) | Out-Null
     $saved = if ([IO.File]::Exists($part)) { (Get-Item -LiteralPath $part).Length } else { 0 }
-    if ($size -gt 0 -and $saved -ge $size) {
-        if ($saved -eq $size -and (Test-Hash $part $sha)) {
+    # A node ZIP has no declared length. A previous run may already have
+    # received all of it, in which case a new range request can fail with 416.
+    if ($saved -gt 0 -and $saved -ge $size) {
+        if (($size -eq 0 -or $saved -eq $size) -and (Test-Hash $part $sha)) {
             Move-Item -Force -LiteralPath $part -Destination $target
             return
         }
-        Remove-Item -Force -LiteralPath $part
+        if ($size -gt 0) { Remove-Item -Force -LiteralPath $part }
     }
     if ($source -and [IO.File]::Exists($source) -and (Get-Item -LiteralPath $source).Length -eq $size) {
         Info "Copying $(Split-Path $target -Leaf) from the local installation..."
@@ -162,13 +166,95 @@ function Get-File($url, $target, $sha, [long]$size = 0, $source = $null) {
     $options = @("--disable", "--proto", "=https", "-L", "--fail", "--connect-timeout", "30", "--speed-time", "120", "--speed-limit", "1024",
                  "--retry", "5", "--retry-delay", "3", "--progress-bar", "-o", $part)
     & curl.exe @options -C - $url
-    if ($LASTEXITCODE -eq 33) { & curl.exe @options $url } # Range requests unsupported.
+    # curl --fail maps a rejected range (HTTP 416) to exit 22, including
+    # a corrupt node ZIP whose full length was unknown before downloading.
+    if ($LASTEXITCODE -eq 33 -or ($LASTEXITCODE -eq 22 -and $size -eq 0 -and $saved -gt 0)) {
+        & curl.exe @options $url
+    }
     if ($LASTEXITCODE -ne 0) { Fail "Download failed (curl exit $LASTEXITCODE). Run setup again to resume. $url" }
     if (($size -gt 0 -and (Get-Item -LiteralPath $part).Length -ne $size) -or -not (Test-Hash $part $sha)) {
         Remove-Item -Force -LiteralPath $part
         Fail "$(Split-Path $target -Leaf) failed verification. Run setup again."
     }
     Move-Item -Force -LiteralPath $part -Destination $target
+}
+
+function Get-RemainingBytes($file, [long]$size) {
+    if ([IO.File]::Exists($file) -and (Get-Item -LiteralPath $file).Length -eq $size) { return 0L }
+    if ([IO.File]::Exists("$file.part")) {
+        return [Math]::Max(0L, $size - (Get-Item -LiteralPath "$file.part").Length)
+    }
+    return $size
+}
+
+function Get-ShareFreeSpace($share) {
+    # FileSystemObject accepts a UNC share without mapping a drive letter.
+    return (New-Object -ComObject Scripting.FileSystemObject).GetDrive($share).AvailableSpace
+}
+
+function Test-InstallSpace($folder, [long]$needed) {
+    $volume = [IO.Path]::GetPathRoot($folder)
+    if ($volume.StartsWith('\\')) {
+        try { $free = Get-ShareFreeSpace $volume }
+        catch {
+            Warn "Could not check free space on $volume. Allow about $(GB ($needed + 1GB))."
+            return
+        }
+    } else {
+        $free = (Get-PSDrive -Name $volume.Substring(0, 1)).Free
+    }
+    Info "Needs about $(GB $needed) free; $volume has $(GB $free)."
+    if ($needed -gt 0 -and $free -lt ($needed + 1GB)) {
+        Fail "Not enough disk space on $volume. Free up at least $(GB ($needed + 1GB - $free)) and run again."
+    }
+}
+
+function Test-PortableRuntime($folder) {
+    return [IO.File]::Exists((Join-Path $folder 'python_embeded\python.exe')) -and
+        [IO.File]::Exists((Join-Path $folder 'ComfyUI\main.py'))
+}
+
+function New-InstallStage($parent) {
+    # Never merge files left by another install or an interrupted extraction.
+    [IO.Directory]::CreateDirectory($parent) | Out-Null
+    $folder = Join-Path $parent ('.xync-' + [guid]::NewGuid().ToString('N'))
+    return (New-Item -ItemType Directory -Path $folder -ErrorAction Stop).FullName
+}
+
+function Remove-InstallStage($parent, $folder) {
+    try {
+        $stage = Get-Item -LiteralPath $folder -Force -ErrorAction Stop
+        if ($stage.Name -notmatch '\A\.xync-[0-9a-f]{32}\z' -or
+            $stage.Parent.FullName.TrimEnd('\') -ne [IO.Path]::GetFullPath($parent).TrimEnd('\') -or
+            ($stage.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected staging path."
+        }
+        Remove-Item -LiteralPath $stage.FullName -Recurse -Force -ErrorAction Stop
+    } catch { Warn "Could not clean up staging folder $folder. $($_.Exception.Message)" }
+}
+
+function Assert-InstallTarget($destination) {
+    if ([IO.File]::Exists($destination)) { Fail "The destination is a file: $destination." }
+    if ([IO.Directory]::Exists($destination)) {
+        if ([IO.File]::GetAttributes($destination) -band [IO.FileAttributes]::ReparsePoint) {
+            Fail "Choose a regular folder instead of a link: $destination."
+        }
+        if ([IO.Directory]::GetFileSystemEntries($destination).Length) {
+            Fail "The destination is not empty. Check the existing files in $destination."
+        }
+    }
+}
+
+function Move-StagedDirectory($stage, $destination) {
+    Assert-InstallTarget $destination
+    if ([IO.Directory]::Exists($destination)) {
+        # Preserve the selected folder's permissions. Non-recursive deletion
+        # fails safely if a file appeared during extraction.
+        Set-Acl -LiteralPath $stage -AclObject (Get-Acl -LiteralPath $destination)
+        [IO.Directory]::Delete($destination, $false)
+    }
+    # Publish in one rename so a cancellation cannot leave half a runtime.
+    [IO.Directory]::Move($stage, $destination)
 }
 
 function Copy-RuntimeFiles($source, $destination, [string[]]$files = @()) {
@@ -198,22 +284,29 @@ function Install-NodePack($name, $url, $sha) {
     $relative = "ComfyUI\custom_nodes\$name"
     $target = Join-Path $ComfyDir $relative
     if ([IO.File]::Exists((Join-Path $target "__init__.py"))) { Ok "$name already installed."; return }
-    $stage = Join-Path $Downloads $name
-    if ($SourceComfyDir -and [IO.File]::Exists((Join-Path $SourceComfyDir "$relative\__init__.py"))) {
-        Info "Copying $name..."
-        Copy-RuntimeFiles (Join-Path $SourceComfyDir $relative) $stage
-        $inner = $stage
-    } else {
-        $zip = "$stage.zip"
-        Get-File $url $zip $sha
-        Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force
-        $inner = Get-ChildItem -LiteralPath $stage -Directory | Select-Object -First 1 -ExpandProperty FullName
-        Remove-Item -LiteralPath $zip
-    }
-    if (-not $inner -or -not [IO.File]::Exists((Join-Path $inner "__init__.py"))) { Fail "Unexpected $name layout." }
-    [IO.Directory]::CreateDirectory((Split-Path $target)) | Out-Null
-    Move-Item -LiteralPath $inner -Destination $target
-    if ($inner -ne $stage) { Remove-Item -LiteralPath $stage }
+    Assert-InstallTarget $target
+    # Keep extraction and the final rename on the same volume even with a
+    # custom ComfyUI folder on a different drive.
+    $stage = New-InstallStage $ComfyDir
+    try {
+        $zip = $null
+        if ($SourceComfyDir -and [IO.File]::Exists((Join-Path $SourceComfyDir "$relative\__init__.py"))) {
+            Info "Copying $name..."
+            $inner = Join-Path $stage $name
+            Copy-RuntimeFiles (Join-Path $SourceComfyDir $relative) $inner
+        } else {
+            $zip = Join-Path $Downloads "$name.zip"
+            Get-File $url $zip $sha
+            Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force
+            $folders = @(Get-ChildItem -LiteralPath $stage -Directory)
+            if ($folders.Count -ne 1) { Fail "Unexpected $name layout." }
+            $inner = $folders[0].FullName
+        }
+        if (-not [IO.File]::Exists((Join-Path $inner "__init__.py"))) { Fail "Unexpected $name layout." }
+        [IO.Directory]::CreateDirectory((Split-Path $target)) | Out-Null
+        Move-StagedDirectory $inner $target
+        if ($zip) { Remove-Item -LiteralPath $zip }
+    } finally { Remove-InstallStage $ComfyDir $stage }
     Ok "$name installed."
 }
 
@@ -252,32 +345,36 @@ if ($Desktop) {
 }
 
 # Work out what still needs downloading so we can check disk space first.
-$needComfy = -not [IO.File]::Exists($Python)
+$needComfy = -not (Test-PortableRuntime $ComfyDir)
+if ($needComfy) { Assert-InstallTarget $ComfyDir }
 $wantInt8 = $IncludeInt8.IsPresent
 if (-not $wantInt8 -and -not $SkipInt8 -and $vramGB -gt 0 -and $vramGB -lt 14) {
     $answer = Read-Host "   Your GPU has $vramGB GB. Also download the smaller INT8 model (4 GB) as a fallback? [y/N]"
     $wantInt8 = $answer -match "^(y|yes)$"
 }
 $modelsToGet = @($Models | Where-Object { -not $_.Optional -or $wantInt8 })
-$missing = @($modelsToGet | Where-Object {
-    $file = Join-Path $ComfyDir "ComfyUI\models\$($_.Folder)\$($_.Name)"
-    -not ([IO.File]::Exists($file) -and (Get-Item -LiteralPath $file).Length -eq $_.Size)
-})
+$engineBytes = 0L
+foreach ($model in $modelsToGet) {
+    $file = Join-Path $ComfyDir "ComfyUI\models\$($model.Folder)\$($model.Name)"
+    $engineBytes += Get-RemainingBytes $file $model.Size
+}
 $modelDirectory = Join-Path $Root ".runtime\models"
-$photoMissing = @($PhotoModels | Where-Object {
-    $file = Join-Path $modelDirectory $_.Name
-    -not ([IO.File]::Exists($file) -and (Get-Item -LiteralPath $file).Length -eq $_.Size)
-})
-
-[double]$needed = 0
-foreach ($model in $missing) { $needed += $model.Size }
-foreach ($model in $photoMissing) { $needed += $model.Size }
-if ($needComfy) { $needed += 8GB }   # ~2 GB archive + ~6 GB extracted
-$drive = Get-PSDrive -Name ([IO.Path]::GetPathRoot($ComfyDir).Substring(0, 1))
-$free = $drive.Free
-Info "Needs about $(GB $needed) free; drive $($drive.Name): has $(GB $free)."
-if ($needed -gt 0 -and $free -lt ($needed + 1GB)) {
-    Fail "Not enough disk space on drive $($drive.Name):. Free up at least $(GB ($needed + 1GB - $free)) and run again."
+$appBytes = 0L
+foreach ($model in $PhotoModels) {
+    $appBytes += Get-RemainingBytes (Join-Path $modelDirectory $model.Name) $model.Size
+}
+if ($needComfy) {
+    $engineBytes += 6GB
+    if (-not $SourceComfyDir) {
+        $archive = Join-Path $Downloads (Split-Path $ComfyUrl -Leaf)
+        $appBytes += Get-RemainingBytes $archive $ComfySize
+    }
+}
+if ([IO.Path]::GetPathRoot($ComfyDir) -eq [IO.Path]::GetPathRoot($Root)) {
+    Test-InstallSpace $ComfyDir ($engineBytes + $appBytes)
+} else {
+    Test-InstallSpace $ComfyDir $engineBytes
+    Test-InstallSpace $Root $appBytes
 }
 
 # ---------- 2. ComfyUI Portable ----------
@@ -285,29 +382,28 @@ Step "ComfyUI Portable"
 if (-not $needComfy) {
     Ok "Already installed."
 } else {
-    # Publish a desktop runtime only after a complete copy/extraction. A canceled
-    # run must never be treated as installed just because python.exe exists.
-    $parent = if ($Desktop) { $Downloads } else { Split-Path $ComfyDir }
-    $stage = Join-Path $parent "ComfyUI_windows_portable"
-    [IO.Directory]::CreateDirectory($parent) | Out-Null
-    if ($SourceComfyDir) {
-        Copy-PortableRuntime $SourceComfyDir $stage
-    } else {
-        $archive = Join-Path $Downloads (Split-Path $ComfyUrl -Leaf)
-        Get-File $ComfyUrl $archive $ComfySha $ComfySize
-        $seven = Join-Path $Downloads "7zr-26.06.exe"
-        Get-File $SevenZipUrl $seven $SevenZipSha 600064
-        Info "Extracting ComfyUI Portable..."
-        & $seven x $archive "-o$parent" -y | Out-Null
-        if ($LASTEXITCODE -ne 0) { Fail "ComfyUI extraction failed. Check free disk space and run setup again." }
-        Remove-Item -LiteralPath $archive, $seven
-    }
-    if ($Desktop) {
-        [IO.Directory]::Move($stage, $ComfyDir)
-    }
-    if (-not [IO.File]::Exists($Python) -or -not [IO.File]::Exists((Join-Path $ComfyDir "ComfyUI\main.py"))) {
-        Fail "The ComfyUI Portable layout is incomplete. Check your source and try again."
-    }
+    # The archive has a fixed top-level name. Stage on the destination drive
+    # so a custom -ComfyDir cannot overwrite a sibling portable installation.
+    $parent = Split-Path $ComfyDir
+    $work = New-InstallStage $parent
+    try {
+        $stage = Join-Path $work "ComfyUI_windows_portable"
+        if ($SourceComfyDir) {
+            Copy-PortableRuntime $SourceComfyDir $stage
+        } else {
+            Get-File $ComfyUrl $archive $ComfySha $ComfySize
+            $seven = Join-Path $Downloads "7zr-26.06.exe"
+            Get-File $SevenZipUrl $seven $SevenZipSha 600064
+            Info "Extracting ComfyUI Portable..."
+            & $seven x $archive "-o$work" -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { Fail "ComfyUI extraction failed. Check free disk space and run setup again." }
+        }
+        if (-not (Test-PortableRuntime $stage)) {
+            Fail "The ComfyUI Portable layout is incomplete. Check your source and try again."
+        }
+        Move-StagedDirectory $stage $ComfyDir
+    } finally { Remove-InstallStage $parent $work }
+    if (-not $SourceComfyDir) { Remove-Item -LiteralPath $archive, $seven }
     Ok "Installed."
 }
 

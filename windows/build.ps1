@@ -43,6 +43,7 @@ if ($Test) {
         if ($LASTEXITCODE) { throw "Hardware gate tests failed ($mode)." }
     }
     & "$PSScriptRoot\runtime\Test-Provisioning.ps1"
+    & "$PSScriptRoot\runtime\Test-Server.ps1"
 }
 
 $version = '1.0.2903.40'

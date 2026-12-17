@@ -13,6 +13,8 @@ from pathlib import Path
 from aiohttp import web
 from PIL import Image, ImageCms, ImageOps
 
+from photo_edits import grayscale_16bit
+
 
 MAX_UPLOAD = 30_000_000
 MASK_BYTES = 4 * 1024 * 1024
@@ -56,9 +58,13 @@ def _normalize(data, path):
             if getattr(image, "is_animated", False):
                 raise web.HTTPBadRequest(text="Choose a still image.")
             pixels = ImageOps.exif_transpose(image)
-            alpha = "A" in pixels.getbands() or "transparency" in pixels.info
-            mode = "RGBA" if alpha else "RGB"
             profile = pixels.info.get("icc_profile")
+            alpha = None
+            if pixels.mode == "I;16":
+                pixels, alpha = grayscale_16bit(pixels)
+            elif "transparency" in pixels.info or pixels.mode == "P":
+                pixels = pixels.convert("RGBA" if "transparency" in pixels.info else "RGB")
+            mode = "RGBA" if "A" in pixels.getbands() else "RGB"
             if profile:
                 try:
                     pixels = ImageCms.profileToProfile(
@@ -67,6 +73,8 @@ def _normalize(data, path):
                     pass  # Fall back to the decoded pixels for a damaged profile.
             if pixels.mode != mode:
                 pixels = pixels.convert(mode)
+            if alpha is not None:
+                pixels.putalpha(alpha)
             pixels.info.clear()
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
         raise web.HTTPBadRequest(text="Choose a valid PNG, JPEG, WebP, BMP or AVIF image.") from error

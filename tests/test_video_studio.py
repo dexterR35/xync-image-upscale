@@ -23,6 +23,42 @@ class VideoStudioTests(unittest.IsolatedAsyncioTestCase):
         self.studio = video.VideoStudio(self.root / "models", self.inputs, self.root / "output",
                                        AsyncMock(), AsyncMock())
 
+    async def test_cancel_queued_video_does_not_wait_for_other_clip(self):
+        source = "video_" + "a" * 32 + ".mp4"
+        (self.inputs / source).touch()
+        request = SimpleNamespace(json=AsyncMock(return_value={"mode": "relay2", "source": source}))
+        async with self.studio.lock:
+            with patch.object(video.shutil, "which", return_value="ffmpeg"), \
+                    patch.object(self.studio.models, "missing", return_value=[]), \
+                    patch.object(video, "clip_info", return_value={"hdr": False}):
+                response = await self.studio.submit(request)
+            job_id = json.loads(response.text)["id"]
+            task = self.studio.tasks[job_id]
+            await asyncio.sleep(0)
+            query = SimpleNamespace(match_info={"id": job_id})
+            await self.studio.cancel(query)
+            self.assertEqual(json.loads((await self.studio.job(query)).text)["state"], "cancelled")
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 1)
+            self.assertNotIn(job_id, self.studio.tasks)
+            self.studio.interrupt.assert_not_called()
+
+    async def test_deleted_video_no_longer_returns_a_completed_job(self):
+        job_id = "f" * 32
+        path = self.studio.outputs / "video" / f"Video_relay2_{job_id}.mp4"
+        path.parent.mkdir(parents=True)
+        path.touch()
+        path.with_suffix(".json").write_text("{}")
+        self.studio.jobs[job_id] = {"state": "complete"}
+        request = SimpleNamespace(match_info={"name": path.name, "id": job_id})
+        with patch.object(Path, "unlink", side_effect=PermissionError):
+            with self.assertRaises(web.HTTPConflict):
+                await self.studio.delete_result(request)
+        self.assertIn(job_id, self.studio.jobs)
+        self.assertEqual((await self.studio.delete_result(request)).status, 204)
+        self.assertFalse(path.exists() or path.with_suffix(".json").exists())
+        with self.assertRaises(web.HTTPNotFound):
+            await self.studio.job(request)
+
     async def test_overlapping_uploads_share_space_and_release_it_on_disconnect(self):
         started = asyncio.Event()
         release = asyncio.Event()
@@ -98,10 +134,23 @@ class VideoStudioTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(graph["11"]["inputs"]["image"], ["6", 0])
                 self.assertEqual(graph["9"]["inputs"]["fps"], ["7", 0])
 
-    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg needed for the export test")
-    async def test_cancel_during_final_mux_reaps_ffmpeg(self):
+    async def test_unreadable_source_rejected_before_starting_a_job(self):
+        source = "video_" + "b" * 32 + ".mp4"
+        (self.inputs / source).touch()
+        request = SimpleNamespace(match_info={"name": source}, query={"info": "1"},
+                                  json=AsyncMock(return_value={"mode": "relay2", "source": source}))
+        with patch.object(video.shutil, "which", return_value="ffmpeg"), \
+                patch.object(self.studio.models, "missing", return_value=[]):
+            for error, expected in ((ValueError(), web.HTTPBadRequest), (FileNotFoundError(), web.HTTPNotFound)):
+                with patch.object(video, "clip_info", side_effect=error):
+                    for handler in (self.studio.source, self.studio.submit):
+                        with self.assertRaises(expected):
+                            await handler(request)
+        self.assertFalse(self.studio.jobs)
+
+    def prepare_segment(self):
         ffmpeg = shutil.which("ffmpeg")
-        clip = self.inputs / "source.mp4"
+        clip = self.inputs / ("video_" + "a" * 32 + ".mp4")
         subprocess.run([ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "color=s=32x32:r=2:d=3",
                         "-c:v", "mpeg4", str(clip)], check=True)
         # Supply one completed segment in place of a GPU render.
@@ -116,8 +165,30 @@ class VideoStudioTests(unittest.IsolatedAsyncioTestCase):
             self.fail(route)
 
         self.studio.engine = engine
-        job = "cancel-test"
+        job = "c" * 32
         self.studio.jobs[job] = {"state": "queued", "cancel_requested": False}
+        return job, clip, ffmpeg
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg needed for the export test")
+    async def test_cancel_during_validation_does_not_publish_video_or_metadata(self):
+        job, clip, ffmpeg = self.prepare_segment()
+        to_thread = asyncio.to_thread
+
+        async def cancel_after_probe(function, *args):
+            result = await to_thread(function, *args)
+            if function is video.video_asset:
+                await self.studio.cancel(SimpleNamespace(match_info={"id": job}))
+            return result
+
+        with patch.object(asyncio, "to_thread", cancel_after_probe):
+            await self.studio.run(None, job, clip, clip.name, "relay2", ffmpeg, 1)
+        self.assertEqual(self.studio.jobs[job]["state"], "cancelled")
+        self.assertFalse(list(self.studio.outputs.rglob("*.mp4")))
+        self.assertFalse(list(self.studio.outputs.rglob("*.json")))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg needed for the export test")
+    async def test_cancel_during_final_mux_reaps_ffmpeg(self):
+        job, clip, ffmpeg = self.prepare_segment()
         spawn = asyncio.create_subprocess_exec
         started = asyncio.Event()
 

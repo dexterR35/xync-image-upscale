@@ -110,6 +110,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         (() => {
           const link = document.querySelector('#download[href]');
           if (!link || link.hidden || link.closest('[hidden]')) return false;
+          // A new render or preview can temporarily leave the previous PNG in the link.
+          if (document.querySelector('#canvas-progress:not([hidden])')) return false;
           link.click();
           return true;
         })()

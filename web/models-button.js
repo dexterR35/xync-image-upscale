@@ -38,7 +38,7 @@
     const bar = document.createElement("span");
     bar.className = "xync-models-bar";
     slot.append(button);
-    let timer;
+    let timer, revision = 0;
 
     function render(s) {
       button.hidden = false;
@@ -72,13 +72,16 @@
 
     async function refresh() {
       clearTimeout(timer);
+      const request = ++revision;
       try {
         const response = await fetch(statusUrl, {cache: "no-store"});
         if (!response.ok) throw new Error();
         const s = adapt(await response.json());
+        if (request !== revision) return;
         render(s);
         timer = setTimeout(refresh, s.state === "downloading" ? 1500 : 30000);
       } catch {
+        if (request !== revision) return;
         button.hidden = true;  // older server without the models route
         timer = setTimeout(refresh, 30000);
       }
@@ -90,10 +93,15 @@
         return;
       }
       button.disabled = true;
+      clearTimeout(timer);
+      revision++;
       try {
-        await fetch(startUrl, {method: "POST"});
-      } finally {
+        const response = await fetch(startUrl, {method: "POST"});
+        if (!response.ok) throw new Error(await response.text() || "Could not start the download.");
         refresh();
+      } catch (error) {
+        render({state: "error", message: error.message});
+        timer = setTimeout(refresh, 30000);
       }
     });
     refresh();

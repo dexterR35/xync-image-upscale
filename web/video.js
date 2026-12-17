@@ -9,7 +9,17 @@ const chooseOriginal = byId("compare-source");
 const loading = UI.canvasLoading();
 let presets, ready = {}, modeReasons = {}, source, asset, sourceName, sourceBlob, poster, compareUpload = false;
 let generation = 0, uploading = false, muted = false, playing = false, frame;
-let jobId = sessionStorage.getItem("xyncVideoJob"), busy = Boolean(jobId);
+let jobId;
+try { jobId = sessionStorage.getItem("xyncVideoJob"); } catch { /* Storage is optional. */ }
+let busy = Boolean(jobId);
+
+function rememberJob(id) {
+  jobId = id;
+  try {
+    if (id) sessionStorage.setItem("xyncVideoJob", id);
+    else sessionStorage.removeItem("xyncVideoJob");
+  } catch { /* Keep following the job in this page when storage is disabled. */ }
+}
 
 const activeVideo = () => !result.hidden ? result : !original.hidden ? original : null;
 const atSource = name => "/video/sources/" + encodeURIComponent(name);
@@ -196,7 +206,7 @@ function clearResult() {
   syncCanvas();
 }
 
-async function openAsset(item) {
+async function openAsset(item, message = "") {
   const token = ++generation;
   pause();
   const sameSource = item.source && item.source === source?.source;
@@ -209,7 +219,8 @@ async function openAsset(item) {
   historyPanel.select(item.name);
   canvas.resetSplit();
   canvas.resetZoom();
-  showStatus("");
+  updateControls();
+  showStatus(message);
   if (item.source && !sameSource) {
     try {
       const url = atSource(item.source), info = await api(url + "?info=1");
@@ -218,7 +229,6 @@ async function openAsset(item) {
       if (token === generation) showStatus("Choose the original clip to compare.");
     }
   }
-  updateControls();
 }
 
 async function deleteAsset(item, tile) {
@@ -337,15 +347,15 @@ async function followJob(id) {
     }
     await sleep(1200);
   }
-  jobId = null;
+  rememberJob(null);
   cancel.disabled = false;
-  sessionStorage.removeItem("xyncVideoJob");
   setBusy(false);
   if (completion) {
-    await openAsset(completion);
-    historyPanel.load(true, completion.name);
+    await openAsset(completion, finalMessage);
+    historyPanel.load(true, asset === completion ? completion.name : undefined);
+  } else {
+    showStatus(finalMessage);
   }
-  showStatus(finalMessage);
 }
 
 for (const video of [original, result]) {
@@ -398,8 +408,7 @@ form.addEventListener("submit", async event => {
   try {
     const job = await api("/video/jobs", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({source: source.source, source_name: sourceName, mode: modeId()})});
-    jobId = job.id;
-    sessionStorage.setItem("xyncVideoJob", jobId);
+    rememberJob(job.id);
     cancel.disabled = false;
     followJob(jobId);
   } catch (error) {

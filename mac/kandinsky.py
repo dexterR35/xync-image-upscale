@@ -16,6 +16,9 @@ from mac.kandinsky_dit import DiT
 from mac.kandinsky_vae import VAE
 
 TILE = 1024
+# Feathering can leave fully opaque tiles just below 1 in FP32. Avoid an
+# entire second inference pass for differences far below an 8-bit step.
+MASK_EPSILON = 1e-5
 
 
 def positions(length, tile):
@@ -93,9 +96,9 @@ def upscale(image, weights, codec, device, factor, creativity, progress, *,
             top, left = y * factor, x * factor
             m = None if protection is None else protection[top:top+TILE, left:left+TILE]
             levels = []
-            if m is None or m.min() < 1:
+            if m is None or m.min() < 1 - MASK_EPSILON:
                 levels.append(creativity)
-            if m is not None and m.max() > 0:
+            if m is not None and m.max() > MASK_EPSILON:
                 levels.append(creativity_protect)
             cells.append((top, left, levels))
     count = sum(len(levels) for _, _, levels in cells)

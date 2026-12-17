@@ -74,6 +74,27 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.status()["missing"], 2)
         self.spawn.assert_not_awaited()
 
+    async def test_unreadable_optional_weights_do_not_disable_kandinsky(self):
+        self.install()
+        self.spawn.return_value = child("READY Metal")
+        optional = self.engine.stores[1]
+        optional.path.mkdir()
+        target = optional.path / "filter"
+        target.write_bytes(b"filter")
+        original_open = Path.open
+
+        def guarded_open(path, *args, **kwargs):
+            if path == target:
+                raise PermissionError("Unreadable optional filter")
+            return original_open(path, *args, **kwargs)
+
+        with patch.object(Path, "open", guarded_open), self.assertLogs(level="WARNING"):
+            await self.engine.start()
+        self.assertTrue(self.engine.ready)
+        self.assertFalse(self.engine.deblur_available)
+        self.assertEqual(self.engine.models(deblur=True)["missing"], 1)
+        self.assertNotEqual(self.engine.models(deblur=True)["state"], "downloading")
+
     async def test_resume_only_missing_weight_and_report_byte_progress(self):
         (self.store.path / self.vae.name).write_bytes(self.files[self.vae])
         part = self.store.path / (self.dit.name + ".part")

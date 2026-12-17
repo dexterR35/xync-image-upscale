@@ -7,6 +7,21 @@ from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 ADJUSTMENTS = ("exposure", "contrast", "saturation", "warmth", "shadows", "highlights")
 
 
+def grayscale_16bit(pixels):
+    """Scale a 16-bit PNG to 8-bit grey and preserve any exact transparency key."""
+    key = pixels.info.get("transparency")
+    alpha = None
+    if key is not None:
+        # Match before quantization. Nearby 16-bit samples may share an 8-bit value.
+        opacity = [255] * 65536
+        opacity[key] = 0
+        alpha = pixels.convert("I").point(opacity, "L")
+    # Direct RGB conversion clips every sample above 255 to white.
+    grey = pixels.point(lambda value: value / 257 + 0.5).convert("L")
+    grey.info.clear()
+    return grey, alpha
+
+
 @lru_cache(maxsize=8)
 def face_regions(path, modified, model_path):
     import cv2
