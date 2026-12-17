@@ -16,7 +16,7 @@ function Build-Executable($file, $sources, $flags) {
 
 # A hosted builder has no GPU. PackageOnly affects this build step only, never
 # the installed preflight or the CUDA probe in the desktop app.
-if (!$ReleaseVersion) { $ReleaseVersion = '1.0.2' }
+if (!$ReleaseVersion) { $ReleaseVersion = '1.0.4' }
 if ($ReleaseVersion -cnotmatch '\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z' -or
     ($ReleaseVersion.Split('.') | Where-Object { [int]$_ -gt 65534 })) { throw 'Expected a three-part release version.' }
 $template = Get-Content -LiteralPath "$PSScriptRoot\shared\Version.cs" -Raw

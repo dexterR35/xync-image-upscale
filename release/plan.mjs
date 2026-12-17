@@ -56,7 +56,7 @@ export function signUpdate(channel, bytes, key, expected = publicKey) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const {GITHUB_REF_TYPE, GITHUB_REF_NAME, GITHUB_OUTPUT} = process.env;
-  const result = plan(GITHUB_REF_TYPE === 'tag' ? GITHUB_REF_NAME : 'v1.0.3');
+  const result = plan(GITHUB_REF_TYPE === 'tag' ? GITHUB_REF_NAME : 'v1.0.4');
   for (const [key,value] of Object.entries(result)) appendFileSync(GITHUB_OUTPUT, key+'='+value+'\n');
   console.log(result);
 }

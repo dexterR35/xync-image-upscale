@@ -1,0 +1,5 @@
+- Switching between image and video tools or briefly losing contact with the engine no longer removes active jobs from the queue. History keeps the source image while another job needs it.
+- Queued videos cancel immediately. Cancelling during the final export checks no longer leaves a saved video in History.
+- Imports preserve shading and transparency in 16-bit grayscale scans. Rotated PNGs now match the orientation of their previews and masks.
+- Setup isolates incomplete installations. Model downloads check free space on the correct drive and resume partial files.
+- Xync warns before closing with work or downloads in progress. Closing Analytics with Escape no longer cancels an upscale.

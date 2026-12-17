@@ -11,12 +11,12 @@ esac
 [[ "$arch" == "$(python -c 'import platform; print(platform.machine())')" ]]
 export MACOSX_DEPLOYMENT_TARGET=13.0
 export PYTORCH_ENABLE_MPS_FALLBACK=0
-version="${XYNC_VERSION:-1.0.3}"
+version="${XYNC_VERSION:-1.0.4}"
 python - "$version" <<'PY'
 import re, sys
 v = sys.argv[1]
 if not re.fullmatch(r'(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}', v) or max(map(int, v.split('.'))) > 65534:
-    raise SystemExit("Expected XYNC_VERSION like 1.0.3")
+    raise SystemExit("Expected XYNC_VERSION like 1.0.4")
 PY
 # Use the same deployment target for both native builds.
 if [[ -d /Applications/Xcode_16.4.app ]]; then

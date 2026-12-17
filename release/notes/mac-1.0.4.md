@@ -1,0 +1,4 @@
+- Importing a 16-bit grayscale scan now preserves shading and transparency.
+- History restores the correct Creativity setting when you switch from a masked image to an unmasked one. Fully protected tiles avoid an extra processing pass.
+- An unreadable optional DeMoE model no longer blocks startup.
+- **Save PNG** no longer exports the previous image while a new result is loading.

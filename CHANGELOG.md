@@ -1,3 +1,24 @@
+# Xync Upscale v1.0.4
+
+[Windows x64](https://github.com/dexterR35/xync-image-upscale/releases/tag/v1.0.4) · [Mac beta for Intel and Apple Silicon](https://github.com/dexterR35/xync-image-upscale/releases/tag/mac-v1.0.4)
+
+Both platforms now preserve shading and transparency when importing 16-bit grayscale scans.
+
+## Windows and browser
+
+- Jobs stay in the queue when you switch tools or the engine briefly stops reporting progress. Deleting a result from History preserves source files still in use.
+- Cancelling a video during the final checks no longer leaves an MP4 in History. Queued videos cancel immediately.
+- Setup isolates interrupted installations. Model downloads check space on each destination drive and account for partially downloaded files.
+- The desktop app warns before closing with work or downloads in progress. Closing Analytics with Escape no longer cancels an upscale.
+- The browser edition now accepts only local connections.
+
+## Mac beta
+
+- Reopening a photo without a mask restores its Creativity setting. Fully protected tiles avoid an extra processing pass.
+- An unreadable optional DeMoE model no longer blocks startup. **Save PNG** no longer exports the previous image while a new result is loading.
+
+Use **Check for updates** on Windows 1.0.2 or Mac 1.0.3. Updates keep compatible models and History. For older versions, follow the [installation instructions](README.md#desktop-downloads).
+
 # Xync Upscale for Mac v1.0.3 beta
 
 - Both Mac builds use the same Kandinsky ImageSR 2.0 BF16 checkpoint and FLUX VAE as Windows. They require a supported Metal GPU.

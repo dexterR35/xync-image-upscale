@@ -17,14 +17,16 @@
 
 ## Desktop downloads
 
+**[What's new in 1.0.4](https://github.com/dexterR35/xync-image-upscale/blob/v1.0.4/CHANGELOG.md)** · [Windows release and checksums](https://github.com/dexterR35/xync-image-upscale/releases/tag/v1.0.4) · [Mac beta and checksums](https://github.com/dexterR35/xync-image-upscale/releases/tag/mac-v1.0.4)
+
 | Platform | Install | Updates |
 |---|---|---|
-| Windows 10 or 11 x64, supported NVIDIA GPU | [Windows installer](https://github.com/dexterR35/xync-image-upscale/releases/latest/download/Xync-Upscale-Setup-x64.exe) · [Windows guide](windows/README.md) | **Check for updates** at the bottom of the window |
-| Mac with Metal, macOS 13 or later | [Intel DMG](https://github.com/dexterR35/xync-image-upscale/releases/download/mac-v1.0.3/Xync-Upscale-Mac-1.0.3-Intel.dmg) · [Apple Silicon DMG](https://github.com/dexterR35/xync-image-upscale/releases/download/mac-v1.0.3/Xync-Upscale-Mac-1.0.3-AppleSilicon.dmg) · [Kandinsky Mac guide](mac/README.md) | **Xync Upscale → Check for Updates** |
+| Windows 10 or 11 x64, supported NVIDIA GPU | [Windows installer](https://github.com/dexterR35/xync-image-upscale/releases/download/v1.0.4/Xync-Upscale-Setup-x64.exe) · [Windows guide](windows/README.md) | **Check for updates** at the bottom of the window |
+| Mac beta with Metal, macOS 13 or later | [Intel DMG](https://github.com/dexterR35/xync-image-upscale/releases/download/mac-v1.0.4/Xync-Upscale-Mac-1.0.4-Intel.dmg) · [Apple Silicon DMG](https://github.com/dexterR35/xync-image-upscale/releases/download/mac-v1.0.4/Xync-Upscale-Mac-1.0.4-AppleSilicon.dmg) · [Kandinsky Mac guide](mac/README.md) | **Xync Upscale → Check for Updates** |
 
 On Windows 1.0.1, finish your jobs, quit Xync and choose **Repair / update** at the existing location. On Mac 1.0.1 or 1.0.2, replace the app in Applications from the matching DMG, then choose **Download models** once to install Kandinsky and the FLUX VAE. From Windows 1.0.2 and Mac 1.0.3 onward, choose **Update now** for future releases. The updater verifies the download and reuses compatible models.
 
-See [all releases](https://github.com/dexterR35/xync-image-upscale/releases) for checksums and recent Mac builds. Maintainers can [publish a new version with a Git tag](release/README.md).
+[All releases](https://github.com/dexterR35/xync-image-upscale/releases) · [Publishing guide for maintainers](release/README.md)
 
 ## 👋 About
 
