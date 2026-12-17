@@ -25,7 +25,25 @@ function Get-CimInstance($ClassName, $Filter) {
     return $server
 }
 if (-not (Get-XyncProcess $AppPort -FailIfOccupied)) { throw 'The launcher missed the IPv4 listener.' }
-$server.CommandLine += '.bak'
+# Exercise the script's real argument binding and loopback URL with a simulated running instance.
+$originalCommand = $server.CommandLine
+$server.CommandLine = 'python.exe -s "' + (Join-Path (Split-Path $launcher) 'server.py') + '"'
+$localStatus = @{ valid = $false }
+function Invoke-WebRequest($Uri, [switch]$UseBasicParsing, $TimeoutSec, $MaximumRedirection) {
+    $localStatus.valid = $Uri -eq 'http://127.0.0.1:8012/status' -and $MaximumRedirection -eq 0
+    return [pscustomobject]@{ Content = '{"ready":true}' }
+}
+function Start-Process { throw 'Unexpected process launch.' }
+foreach ($action in 'status', 'start') {
+    $localStatus.valid = $false
+    & $launcher $action -NoBrowser
+    if (-not $localStatus.valid) { throw "$action did not check the local status endpoint." }
+}
+try {
+    & $launcher status -UnknownOption
+    throw 'The launcher accepted an unknown option.'
+} catch [System.Management.Automation.ParameterBindingException] { }
+$server.CommandLine = $originalCommand + '.bak'
 $engine.CommandLine = $engine.CommandLine.Replace('Photo [work]', 'Another project')
 function Get-PortOwner($port) { if ($port -eq $AppPort) { return $server } else { return $engine } }
 function Invoke-WebRequest { $script:contacted = $true }

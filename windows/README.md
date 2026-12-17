@@ -9,7 +9,7 @@
 
 **To share Xync, send only `Xync-Upscale-Setup-x64.exe`.** Your friends can double-click it and select Install. The program and its dependencies are installed on their computers. No separate Python or CUDA Toolkit setup is needed. The setup EXE is unsigned, so Windows may display an unknown publisher warning.
 
-This is a per-user x64 desktop application. It runs the Xync workspace in Microsoft Edge WebView2 with its own local Python and ComfyUI processes. Setup checks for WebView2 and Visual C++ x64 and uses Microsoft's signed installers when needed. Windows may ask for permission to install a missing Microsoft component. The desktop edition binds only to loopback and never launches a public tunnel. The separate browser edition keeps its original ports and library.
+This is a per-user x64 desktop application. It runs the Xync workspace in Microsoft Edge WebView2 with its own local Python and ComfyUI processes. Setup checks for WebView2 and Visual C++ x64 and uses Microsoft's signed installers when needed. Windows may ask for permission to install a missing Microsoft component. The desktop edition binds only to loopback. The separate browser edition keeps its original ports and library.
 
 ### Returning to a running job
 

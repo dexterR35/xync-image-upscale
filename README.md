@@ -39,7 +39,7 @@ See [all releases](https://github.com/dexterR35/xync-image-upscale/releases) for
 
 ## Windows desktop app
 
-Open **`dist\Xync-Upscale-Setup-x64.exe`** from a Windows build. Setup checks CUDA first, then installs a private engine and verifies model downloads. Launch **Xync Upscale** from Start or the desktop. Closing its window stops the private engine. This app keeps its own history and does not open a public tunnel.
+Open **`dist\Xync-Upscale-Setup-x64.exe`** from a Windows build. Setup checks CUDA first, then installs a private engine and verifies model downloads. Launch **Xync Upscale** from Start or the desktop. Closing its window stops the private engine. The desktop app keeps its own history.
 
 See the [Windows setup and build guide](windows/README.md) for requirements, optional models, repair, logs, and the build command.
 
@@ -138,10 +138,6 @@ Both pairs total about **10.6 GB**. The video workspace can also download missin
 | ⏹️ **`Stop Server.bat`** | Stops the app and frees the graphics card for other work |
 | 🔄 **`Restart Server.bat`** | Stops and starts again, for example after an update |
 
-No black window stays open: the app runs quietly in the background. You can also stop it with the ⏻ button in the app's top bar.
-
-For temporary remote access, install `cloudflared` and run `.\server.ps1 start -QuickTunnel` in PowerShell. Use `restart -QuickTunnel` if the app is already running. The command displays the HTTPS address and generated login. The login grants access to the app and its saved images. Add `-NoLogin` (`.\server.ps1 start -QuickTunnel -NoLogin`) to open the tunnel without a login: anyone with the address can then upscale, cancel jobs, see saved images and download them. Tunnel visitors can never stop the server, download models or delete saved images. Stopping the server closes the tunnel.
-
 ---
 
 ![Comparing a portrait before and after](docs/screenshots/compare-portraits.jpg)
@@ -225,14 +221,25 @@ Graphics memory stayed under 13 GB in every test. Full report: [docs/BENCHMARK.m
 
 ## 📜 Credits
 
-Xync-image-upscale is built on the work of:
+### Video models and effects
 
-- **Kandinsky ImageSR 2.0** by [Kandinsky Lab](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0), ComfyUI version by [NidAll](https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI) (MIT)
-- **Kandinsky ImageSR 2.0 nodes** by [NidAll](https://github.com/NidAll/ComfyUI-Kandinsky-ImageSR2) (GPL-3.0)
-- **ComfyUI** by [Comfy Org](https://github.com/comfyanonymous/ComfyUI) (GPL-3.0)
-- **BiRefNet** by [ZhengPeng7](https://huggingface.co/ZhengPeng7/BiRefNet), packaged by [Comfy-Org](https://huggingface.co/Comfy-Org/BiRefNet) (MIT)
-- **FLUX.1 VAE**, packaged by [Comfy-Org](https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged)
-- **DDColor** by Kang et al. [Colorization model](https://github.com/piddnad/DDColor)
-- **YuNet** from OpenCV Zoo. [Face detection model](https://huggingface.co/opencv/face_detection_yunet)
-- **DeMoE** by Feijoo et al. and CIDAUT. [Deblur model and license](https://huggingface.co/Cidaut/DeMoE)
-- **RSFNet** by Ouyang et al. [Retouch model and terms](https://github.com/Vicky0522/RSFNet)
+- **[RelayVSR 4×](https://github.com/kopperx/RelayVSR)** by Xijun Wang and colleagues is the original video upscaling model.
+- **[RelayVSR 2×](https://huggingface.co/lightx2v/RelayVSR_X2)** was adapted and trained by LightX2V for native 2× upscaling.
+- **[Comfy Org](https://huggingface.co/Comfy-Org/RelayVSR)** packaged both INT8 video models and their matching FP32 Flash VAE decoders. See the [video model files and checksums](video-models.json).
+- **[NVIDIA RTX Video](https://developer.nvidia.com/rtx-video-sdk)** powers super resolution, HDR conversion and frame generation on supported GPUs through [Comfy Org’s NVIDIA VFX nodes](https://github.com/Comfy-Org/ComfyUI_Nvidia_VFX_Nodes).
+
+### Image models
+
+- **[Kandinsky ImageSR 2.0](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0)** by Kandinsky Lab upscales images. NidAll provides the [BF16 and INT8 weights](https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI) (MIT).
+- **[FLUX.1 VAE](https://huggingface.co/black-forest-labs/FLUX.1-schnell)** by Black Forest Labs decodes the upscaled image. [Weights packaged by Comfy Org](https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged).
+- **[BiRefNet](https://huggingface.co/ZhengPeng7/BiRefNet)** by Peng Zheng and colleagues removes backgrounds. [Weights packaged by Comfy Org](https://huggingface.co/Comfy-Org/BiRefNet) (MIT).
+- **[DDColor Tiny](https://github.com/piddnad/DDColor)** by Xiaoyang Kang and colleagues colorizes photos. [ONNX conversion by ipsilondev](https://huggingface.co/ipsilondev/ddcolor-onnx).
+- **[YuNet](https://huggingface.co/opencv/face_detection_yunet)** by Wei Wu, Hanyang Peng and Shiqi Yu detects faces for the Face color adjustment. OpenCV Zoo provides the weights.
+- **[DeMoE](https://huggingface.co/Cidaut/DeMoE)** by Daniel Feijoo and colleagues at CIDAUT AI, POSTECH and the University of Würzburg powers optional deblurring.
+- **[RSFNet](https://github.com/Vicky0522/RSFNet)** by Wenqi Ouyang and colleagues powers optional automatic retouching. [Model weights](https://huggingface.co/Vicky0522/RSFNet-models).
+
+### Processing tools
+
+- **[ComfyUI](https://github.com/Comfy-Org/ComfyUI)** by Comfy Org and **[Kandinsky ImageSR 2.0 nodes](https://github.com/NidAll/ComfyUI-Kandinsky-ImageSR2)** by NidAll run the Windows image pipeline (GPL-3.0).
+- **[FFmpeg](https://ffmpeg.org/)** and **[PyAV](https://github.com/PyAV-Org/PyAV)** handle video decoding, validation and export.
+- **[libvips](https://www.libvips.org/)** generates image previews and **[av1gpu](https://github.com/maddog107/av1gpu)** encodes AVIF exports on the GPU.

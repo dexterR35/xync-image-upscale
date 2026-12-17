@@ -24,7 +24,7 @@ The beta uses an ad hoc signature and has no Apple Developer ID notarization. Co
 5. Turn on **Reduce color noise** for colored speckles. **Deblur with upscale** is optional. Its DeMoE CPU filter requires a separate download and non-commercial use. The upscaler itself always uses Kandinsky on Metal.
 6. Use **New image** to queue another job. Select a thumbnail to reopen a job. **History** in the top bar shows saved results. **File → Show History Folder** opens the output directory. Press **⌘S** to save a PNG.
 
-Closing the app ends unfinished jobs. History, originals, masks and models stay in `~/Library/Application Support/Xync Upscale for Mac`. The workspace uses a private loopback session and never starts a public tunnel.
+Closing the app ends unfinished jobs. History, originals, masks and models stay in `~/Library/Application Support/Xync Upscale for Mac`. The workspace uses a private loopback session.
 
 ## Updates and troubleshooting
 

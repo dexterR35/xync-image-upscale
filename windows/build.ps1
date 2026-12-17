@@ -88,7 +88,7 @@ function Add-PayloadFile($source, $name) {
 }
 try {
     $archive = New-Object IO.Compression.ZipArchive($stream, [IO.Compression.ZipArchiveMode]::Create)
-    foreach ($file in @('deblur.py','image_exports.py','modelhub.py','photo_edits.py','previews.py','quick_tunnel.py',
+    foreach ($file in @('deblur.py','image_exports.py','modelhub.py','photo_edits.py','previews.py',
             'rsfnet.py','server.py','video_studio.py','workspace.py','install.ps1','install-avif.ps1','install-hash.ps1','models.json',
             'video-models.json','comfy_nodes\xync_deblur\__init__.py','README.md')) {
         Add-PayloadFile "$root\$file" $file

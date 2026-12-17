@@ -28,7 +28,6 @@ from image_exports import Exports, export_sizes
 import rsfnet
 from modelhub import ModelHub
 import deblur
-from quick_tunnel import QuickTunnel
 from video_studio import VideoStudio
 from workspace import workspace_page
 
@@ -80,28 +79,15 @@ SECURITY_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 STATE = web.AppKey("studio", dict)
-TUNNEL = web.AppKey("quick_tunnel", QuickTunnel)
 EXPORTS = web.AppKey("exports", Exports)
 
 
 @web.middleware
 async def trusted_requests(request, handler):
-    tunnel = request.app.get(TUNNEL)
-    remote = tunnel is not None and tunnel.receives(request)
-    if request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"} and not (
-            remote and request.method in {"GET", "HEAD"} and request.path == "/"
-            and request.headers.get("Sec-Fetch-Mode") == "navigate"
-            and request.headers.get("Sec-Fetch-Dest") == "document"):
+    if request.remote not in ("127.0.0.1", "::1"):
         raise web.HTTPForbidden()
-    if remote:
-        # Tunnel visitors can upscale, cancel their jobs and download results, but cannot
-        # stop the server, download models or delete saved images.
-        if (handler in (shutdown, models_download, tunnel.details, delete_asset)
-                or request.path == "/video/models/download"
-                or (request.method == "DELETE" and request.path.startswith("/video/results/"))):
-            raise web.HTTPForbidden(text="This action is only available on the server PC.")
-        tunnel.authorize(request)
-        return await handler(request)
+    if request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
+        raise web.HTTPForbidden()
     origin = request.headers.get("Origin")
     if request.host != f"127.0.0.1:{PORT}" or (origin and origin != URL):
         raise web.HTTPForbidden()
@@ -113,11 +99,8 @@ async def secure_response(request, response):
     if DESKTOP_INSTANCE and request.path == "/status":
         response.headers["X-Xync-Instance"] = DESKTOP_INSTANCE
         response.headers["Cache-Control"] = "no-store"
-    tunnel = request.app.get(TUNNEL)
     if request.path == "/queue" or request.path.startswith(("/queue/", "/jobs/", "/update/")):
         response.headers["Cache-Control"] = "private, no-store"
-    elif tunnel and tunnel.receives(request):
-        response.headers["Cache-Control"] = "no-store"
     elif request.path in ("/", "/video") or request.path.startswith("/assets/"):
         # Always revalidate the app's own files so an update never shows a stale page or script.
         response.headers["Cache-Control"] = "no-cache"
@@ -1342,7 +1325,6 @@ class UpdateGate:
 
 
 async def shutdown(request):
-    # Only this PC may stop the server, even once it is shared on the network.
     if request.remote not in ("127.0.0.1", "::1"):
         raise web.HTTPForbidden(text="Only the server PC can stop the server.")
     stop = request.app[STATE].get("stop")
@@ -1380,7 +1362,7 @@ async def index(request):
                         content_type="text/html")
 
 
-def create_app(tunnel=None):
+def create_app():
     app = web.Application(client_max_size=MAX_UPLOAD, middlewares=[trusted_requests])
     app[EXPORTS] = Exports()
     app.on_cleanup.append(app[EXPORTS].cleanup)
@@ -1405,15 +1387,12 @@ def create_app(tunnel=None):
                     web.static("/assets", ROOT / "web")])
     video = VideoStudio(COMFY / "ComfyUI" / "models", INPUT, OUTPUT, comfy, cancel_prompt)
     video.register(app)
-    if DESKTOP_INSTANCE and tunnel is None:
+    if DESKTOP_INSTANCE:
         gate = UpdateGate(video)
         app.middlewares.append(gate.track)
         app.add_routes([web.get("/update/status", gate.status),
                         web.post("/update/prepare", gate.reserve),
                         web.post("/update/release", gate.reserve)])
-    if tunnel:
-        app[TUNNEL] = tunnel
-        app.router.add_get("/quick-tunnel", tunnel.details)
     return app
 
 
@@ -1425,14 +1404,11 @@ async def run():
     node_paths = ROOT / ".runtime" / "comfy_node_paths.yaml"
     node_paths.write_text(json.dumps({"xync": {"custom_nodes": str(ROOT / "comfy_nodes")}}), encoding="utf-8")
 
-    tunnel = (QuickTunnel(login=os.environ.get("UPSCALE_TUNNEL_LOGIN") != "0")
-              if not DESKTOP_INSTANCE and os.environ.get("UPSCALE_QUICK_TUNNEL") == "1" else None)
-    app = create_app(tunnel)
+    app = create_app()
     async with ClientSession(timeout=ClientTimeout(total=15), trust_env=False) as http:
         state = app[STATE] = {"http": http, "thumbnails": asyncio.Semaphore(2), "photo_lock": asyncio.Lock()}
         runner = web.AppRunner(app)
         await runner.setup()
-        tunnel_task = None
         try:
             await web.TCPSite(runner, "127.0.0.1", PORT).start()
             try:
@@ -1458,10 +1434,6 @@ async def run():
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
             print(f"Xync-image-upscale is running at {URL}. Press Ctrl+C to stop.", flush=True)
-            if tunnel:
-                await web.TCPSite(runner, "127.0.0.1", 0).start()
-                tunnel.port = next(port for _, port in runner.addresses if port != PORT)
-                tunnel_task = asyncio.create_task(tunnel.run(ROOT / ".runtime" / "cloudflared.log"))
             if not DESKTOP_INSTANCE and os.environ.get("UPSCALE_SKIP_BROWSER") != "1":
                 await asyncio.to_thread(webbrowser.open_new, URL)
             # Runs until Ctrl+C or POST /shutdown (Stop Server.bat or the app's Stop button).
@@ -1469,9 +1441,6 @@ async def run():
             await state["stop"].wait()
             print("Stopping Xync-image-upscale...", flush=True)
         finally:
-            if tunnel_task:
-                tunnel_task.cancel()
-                await asyncio.gather(tunnel_task, return_exceptions=True)
             await runner.cleanup()
             engine = state.get("engine")
             if engine and engine.poll() is None:

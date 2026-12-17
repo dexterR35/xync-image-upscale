@@ -11,11 +11,30 @@ from workspace import workspace_page
 
 
 class DesktopTests(unittest.IsolatedAsyncioTestCase):
-    def test_browser_and_tunnel_have_no_update_endpoints(self):
-        for instance, tunnel in ((None, None), (None, server.QuickTunnel(False)), ("desktop", server.QuickTunnel(False))):
-            with self.subTest(instance=instance, tunnel=tunnel), patch.object(server, "DESKTOP_INSTANCE", instance):
-                app = server.create_app(tunnel)
-                self.assertFalse(any(route.resource.canonical.startswith("/update/") for route in app.router.routes()))
+    def test_browser_has_no_update_endpoints(self):
+        with patch.object(server, "DESKTOP_INSTANCE", None):
+            app = server.create_app()
+            self.assertFalse(any(route.resource.canonical.startswith("/update/") for route in app.router.routes()))
+
+    async def test_only_local_workspace_requests_reach_handlers(self):
+        handler = AsyncMock(return_value=web.Response())
+        host = f"127.0.0.1:{server.PORT}"
+        request = SimpleNamespace(remote="127.0.0.1", host=host, headers={"Origin": server.URL})
+        await server.trusted_requests(request, handler)
+        handler.assert_awaited_once_with(request)
+        handler.reset_mock()
+        for remote, target, headers in (
+            ("192.0.2.1", host, {}),
+            ("127.0.0.1", "example.org", {}),
+            ("127.0.0.1", host, {"Origin": "https://example.org"}),
+            ("127.0.0.1", host, {"Sec-Fetch-Site": "same-site"}),
+            ("127.0.0.1", host, {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate",
+                                 "Sec-Fetch-Dest": "document"}),
+        ):
+            with self.subTest(remote=remote, host=target, headers=headers), self.assertRaises(web.HTTPForbidden):
+                request = SimpleNamespace(remote=remote, host=target, headers=headers)
+                await server.trusted_requests(request, handler)
+        handler.assert_not_awaited()
 
     def test_browser_and_desktop_pages(self):
         for video in (False, True):
