@@ -1,4 +1,6 @@
-# Xync Upscale v1.0.5 (unreleased)
+# Xync Upscale v1.0.5
+
+[Windows x64 release and checksums](https://github.com/dexterR35/xync-image-upscale/releases/tag/v1.0.5) · [Code signing policy](docs/CODE-SIGNING.md)
 
 ## Windows
 
@@ -16,7 +18,7 @@
 
 # Xync Upscale v1.0.4
 
-[Windows x64](https://github.com/dexterR35/xync-image-upscale/releases/tag/v1.0.4) · [Mac beta for Intel and Apple Silicon](https://github.com/dexterR35/xync-image-upscale/releases/tag/mac-v1.0.4)
+[Windows source](https://github.com/dexterR35/xync-image-upscale/tree/v1.0.4) · [Mac beta source](https://github.com/dexterR35/xync-image-upscale/tree/mac-v1.0.4)
 
 Both platforms now preserve shading and transparency when importing 16-bit grayscale scans.
 
@@ -33,7 +35,7 @@ Both platforms now preserve shading and transparency when importing 16-bit grays
 - Reopening a photo without a mask restores its Creativity setting. Fully protected tiles avoid an extra processing pass.
 - An unreadable optional DeMoE model no longer blocks startup. **Save PNG** no longer exports the previous image while a new result is loading.
 
-Use **Check for updates** on Windows 1.0.2 or Mac 1.0.3. Updates keep compatible models and History. For older versions, follow the [1.0.4 installation instructions](https://github.com/dexterR35/xync-image-upscale/blob/v1.0.4/README.md#desktop-downloads).
+Older release assets have been retired. The tagged source and version history remain available.
 
 # Xync Upscale for Mac v1.0.3 beta
 
@@ -45,14 +47,14 @@ See the [Mac guide](https://github.com/dexterR35/xync-image-upscale/blob/mac-v1.
 
 # Xync Upscale v1.0.2
 
-[Windows setup](https://github.com/dexterR35/xync-image-upscale/releases/tag/v1.0.2) · [Intel Mac Metal beta](https://github.com/dexterR35/xync-image-upscale/releases/tag/mac-v1.0.2)
+[Windows source](https://github.com/dexterR35/xync-image-upscale/tree/v1.0.2) · [Intel Mac source](https://github.com/dexterR35/xync-image-upscale/tree/mac-v1.0.2)
 
 - Added in-app update checks and user-confirmed installation to Windows and Mac.
 - Added signature verification, busy queue protection and rollback for failed replacements.
 - App updates preserve your models and library. Windows keeps its existing runtime. The Mac updater downloads an app archive without model weights.
 - Version tags build and test each selected platform on GitHub Actions, with separate releases, checksums and changelogs.
 
-Install this version manually once to enable the updater. See the [Windows](windows/README.md) and [Mac](https://github.com/dexterR35/xync-image-upscale/blob/mac-v1.0.2/mac/README.md) guides for instructions.
+For current Windows installation and upgrade instructions, see the [Windows guide](windows/README.md).
 
 # Xync Upscale v1.0.1
 

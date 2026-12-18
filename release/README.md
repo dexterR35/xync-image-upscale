@@ -1,6 +1,6 @@
 # Publishing Xync Upscale for Windows
 
-The [release workflow](../.github/workflows/release.yml) builds one stable Windows x64 release. Before tagging 1.0.5, review the [SignPath checklist and application draft](signpath/README.md) and resolve the previous security report. Authenticode remains disabled until configured. The public download link follows the latest stable release.
+The [release workflow](../.github/workflows/release.yml) builds one stable Windows x64 release. Before enabling SignPath, review the [application checklist](signpath/README.md) and resolve the earlier security report. Authenticode remains disabled until configured. The public download link follows the latest stable release.
 
 ## Prepare and tag
 

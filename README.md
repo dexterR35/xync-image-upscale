@@ -1,75 +1,60 @@
 <div align="center">
 
-# ✖️ Xync-image-upscale
+# Xync Upscale
 
-**Upscale and restore photos, upscale videos, and convert SDR footage to HDR on your own PC.**
+**Restore photos, upscale images and videos, and convert SDR footage to HDR on your Windows PC.**
 
-![Kandinsky ImageSR 2.0](https://img.shields.io/badge/AI%20model-Kandinsky%20ImageSR%202.0-8b5cf6?style=flat-square)
-![ComfyUI](https://img.shields.io/badge/engine-ComfyUI-1f1f2e?style=flat-square)
-![BiRefNet](https://img.shields.io/badge/background%20removal-BiRefNet-6d4bd1?style=flat-square)
-![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square&logo=windows&logoColor=white)
-![NVIDIA](https://img.shields.io/badge/NVIDIA-12%20GB%2B-76b900?style=flat-square&logo=nvidia&logoColor=white)
-![Private](https://img.shields.io/badge/runs-100%25%20on%20your%20PC-2ea043?style=flat-square)
+[**Download for Windows x64**](https://github.com/dexterR35/xync-image-upscale/releases/latest/download/Xync-Upscale-Setup-x64.exe) · [What's new in 1.0.5](CHANGELOG.md) · [Setup guide](windows/README.md) · [Gallery](#gallery)
 
-![Before and after: a ballroom scene upscaled 4x](docs/screenshots/compare-ballroom.jpg)
+![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square)
+![NVIDIA](https://img.shields.io/badge/NVIDIA-BF16-568500?style=flat-square)
+![Kandinsky ImageSR 2.0](https://img.shields.io/badge/Images-Kandinsky%20ImageSR%202.0-7252cf?style=flat-square)
+![RelayVSR](https://img.shields.io/badge/Video-RelayVSR%202%C3%97%20%7C%204%C3%97-7252cf?style=flat-square)
+
+![Before and after a 4× upscale of a ballroom scene](docs/screenshots/compare-ballroom.jpg)
 
 </div>
 
 ## Desktop downloads
 
-**[Download the latest Windows installer](https://github.com/dexterR35/xync-image-upscale/releases/latest/download/Xync-Upscale-Setup-x64.exe)** · [Release notes and checksums](https://github.com/dexterR35/xync-image-upscale/releases/latest) · [Windows guide](windows/README.md)
+**[Download the Windows installer](https://github.com/dexterR35/xync-image-upscale/releases/latest/download/Xync-Upscale-Setup-x64.exe)** · [Release notes and checksums](https://github.com/dexterR35/xync-image-upscale/releases/latest) · [Code signing policy](docs/CODE-SIGNING.md) · [Privacy policy](docs/PRIVACY.md)
 
-Xync runs on Windows 10 or 11 x64 with a supported NVIDIA GPU. Version 1.0.5 is [in development](CHANGELOG.md).
+| Before you install | Recommended configuration |
+|---|---|
+| System | Windows 10 or 11 x64, 16 GB of RAM or more |
+| Image upscaling | NVIDIA GPU with BF16 support and 12 GB of VRAM or more |
+| Storage | 18 GB free for image tools, another 11 GB for optional video tools, plus room for your work |
 
-**Code signing status** — The Windows installer currently has no Authenticode signature. Signing through the [SignPath Foundation](https://signpath.org/) is planned and requires approval.
+The installer downloads the processing engine and models. Xync processes your media locally. The installer is **unsigned** pending approval and setup with the [SignPath Foundation](https://signpath.org/). Windows may show an unknown publisher warning. If security software blocks a file, stop and review the alert with your administrator.
 
-To update from 1.0.2 or later, select **Check for updates** at the bottom of the window, then **Update now**. On 1.0.1, finish your jobs, quit Xync and choose **Repair / update** at the existing location. The updater verifies the download and reuses compatible models.
+1. Run `Xync-Upscale-Setup-x64.exe` and choose the installation folder. Select **Video tools** if needed.
+2. Open **Xync Upscale** from Start. Drop a photo onto the canvas, choose a scale and select **Upscale image**.
+3. Compare the result with your original. Choose **Download** to save a PNG, AVIF or WebP.
 
-[Code signing policy](docs/CODE-SIGNING.md) · [Privacy policy](docs/PRIVACY.md) · [All releases](https://github.com/dexterR35/xync-image-upscale/releases) · [Publishing guide for maintainers](release/README.md)
+**Already installed?** Finish your jobs and select **Check for updates** → **Update now** in version 1.0.2 or later. On 1.0.1, quit Xync and select **Repair / update** in the installer. Both paths reuse compatible models. [Installation, repair and removal](windows/README.md)
 
-## 👋 About
+## Image and video tools
 
-- **Upscale** at 1×, 2× or 4× with Kandinsky ImageSR 2.0 BF16.
-- **Upscale video** at 2× or 4× with RelayVSR, or use the NVIDIA RTX preset for 10-bit HDR. [Video setup and models](#video-upscale-and-hdr)
-- **Restore and colorize** old photos with DDColor, with controls for scan cleanup, color intensity, and face color.
-- **Remove background** from an upload or a saved result. History keeps the original and the cutout together.
-- **Retouch and export** a saved photo. Compare it with the original at 1:1, then download a PNG, GPU-encoded AVIF, or WebP.
+| Task | What you can do |
+|---|---|
+| Enhance and enlarge | Keep the original size or upscale 2× or 4× with Kandinsky ImageSR 2.0 BF16. Paint a mask to protect details. |
+| Restore photos | Clean up scans, colorize black-and-white photos and adjust skin tones. |
+| Remove backgrounds | Create a cutout from an upload or a previous result. History keeps both versions. |
+| Retouch and export | Adjust a photo, inspect details at 1:1 and export a PNG, GPU-encoded AVIF or WebP. |
+| [Upscale video and convert SDR to HDR](#video-upscale-and-hdr) | Choose RelayVSR 2× or 4×, or use the NVIDIA RTX preset for 10-bit HDR. |
 
----
+## Browser edition
 
-## Windows desktop app
+The browser edition runs locally on Windows and keeps a separate history. Extract the [source archive](https://github.com/dexterR35/xync-image-upscale/archive/refs/heads/main.zip) or clone the repository.
 
-Open **`dist\Xync-Upscale-Setup-x64.exe`** from a Windows build. Setup checks CUDA first, then installs a private engine and verifies model downloads. Launch **Xync Upscale** from Start or the desktop. Closing its window stops the private engine. The desktop app keeps its own history.
+1. Double-click `Install.bat`. The first run downloads about 11 GB.
+2. Double-click `Start Server.bat`. The app opens at http://127.0.0.1:8012.
+3. Use `Stop Server.bat` to free GPU memory or `Restart Server.bat` after updating the source.
 
-See the [Windows setup and build guide](windows/README.md) for requirements, optional models, repair, logs, and the build command.
+<details>
+<summary>What the browser installer downloads</summary>
 
-## 🚀 Browser edition quick start
-
-1. Double-click **`Install.bat`** (first time only, takes a while: it downloads about 11 GB).
-2. Double-click **`Start Server.bat`**. The app opens in your browser at http://127.0.0.1:8012.
-3. Drop a still image on the canvas, pick **2×** or **4×**, and click **Upscale image**.
-4. Open **Download** to save the result. Select **Fit size target** for a compact AVIF or WebP, or **Original PNG** for the saved pixels.
-
-That's it. The rest of this page explains each step in more detail.
-
----
-
-## 💻 What you need
-
-| | Minimum | Better |
-|---|---|---|
-| **Computer** | Windows 10 or 11 | |
-| **Graphics card** | NVIDIA with BF16 support and 12 GB of VRAM (e.g. RTX 3080 Ti) | NVIDIA with 16–24 GB (e.g. RTX 4090, 5060 Ti 16 GB) |
-| **Memory (RAM)** | 16 GB | 32–64 GB for very large 4× images |
-| **Free disk space** | about 18 GB to install | plus room for your results |
-
----
-
-## 📦 Install
-
-Put the `upscale` folder where you want to keep it (for example `D:\llm\upscale`), then double-click **`Install.bat`**.
-
-The installer sets up ComfyUI next to the `upscale` folder and installs the models:
+The installer sets up ComfyUI next to the project folder. Running it again resumes interrupted downloads and verifies model files against their SHA-256 checksums.
 
 | What | Size | What it's for |
 |---|---|---|
@@ -82,13 +67,7 @@ The installer sets up ComfyUI next to the `upscale` folder and installs the mode
 | **libvips and its Python bindings** | small | Generates History thumbnails and detail previews for large images |
 | **DDColor Tiny + YuNet** | ~122 MB | Colorization and face detection for the **Face color** adjustment |
 
-Good to know:
-
-- You can run it again at any time. It skips anything already installed.
-- If the download stops, run it again and it continues where it left off.
-- Every model is checked against its official fingerprint (SHA-256), so a broken download is caught right away.
-
----
+</details>
 
 ## Video upscale and HDR
 
@@ -104,8 +83,12 @@ For example, a 1920 × 1080 clip at 30 fps becomes 3840 × 2160 at 30 fps with R
 
 ### Install video support
 
+**Desktop** — Run the Windows installer and select **Video tools**. To add video to an existing installation, use **Repair / update**.
+
+**Browser edition**
+
 1. Make `ffmpeg.exe` available on your Windows `PATH`. Run `ffmpeg -version` in a new PowerShell window to check.
-2. From the project folder, run `.\Install.bat -IncludeVideo`. This installs the NVIDIA Video Effects extension and both RelayVSR model pairs. The image workspace always uses the full Kandinsky BF16 checkpoint.
+2. From the project folder, run `.\Install.bat -IncludeVideo`. This installs the NVIDIA Video Effects extension and both RelayVSR model pairs.
 3. Double-click `Restart Server.bat`, open **Video upscale**, and select a preset. Its description identifies any missing models, extension, or FFmpeg executable.
 
 ### Video models
@@ -127,23 +110,14 @@ Both pairs total about **10.6 GB**. The video workspace can also download missin
 
 ---
 
-## ⏯️ Starting and stopping
-
-| Double-click | What happens |
-|---|---|
-| ▶️ **`Start Server.bat`** | Starts the app in the background and opens it in your browser |
-| ⏹️ **`Stop Server.bat`** | Stops the app and frees the graphics card for other work |
-| 🔄 **`Restart Server.bat`** | Stops and starts again, for example after an update |
-
----
+## Gallery
 
 ![Comparing a portrait before and after](docs/screenshots/compare-portraits.jpg)
 
 ![Black-and-white group photo before and after 4× upscaling](docs/screenshots/compare-group-photo.png)
 
----
-
-## 🖼️ More examples
+<details>
+<summary>More 4× comparisons, historical photos and colorization</summary>
 
 **Photographer and camera, 4× (700 × 639 → 2800 × 2556)**
 
@@ -197,7 +171,7 @@ Both pairs total about **10.6 GB**. The video workspace can also download missin
 
 ![Before-and-after comparison of a black-and-white dinner photo and its colorized 4× upscale](docs/screenshots/compare-colorized-dinner.png)
 
----
+</details>
 
 ## License
 
@@ -227,3 +201,5 @@ Third-party software, model weights and external assets retain their own terms. 
 - **[ComfyUI](https://github.com/Comfy-Org/ComfyUI)** by Comfy Org and **[Kandinsky ImageSR 2.0 nodes](https://github.com/NidAll/ComfyUI-Kandinsky-ImageSR2)** by NidAll run the Windows image pipeline (GPL-3.0).
 - **[FFmpeg](https://ffmpeg.org/)** and **[PyAV](https://github.com/PyAV-Org/PyAV)** handle video decoding, validation and export.
 - **[libvips](https://www.libvips.org/)** generates image previews and **[av1gpu](https://github.com/maddog107/av1gpu)** encodes AVIF exports on the GPU.
+
+[Build and release guide](release/README.md) · [All releases](https://github.com/dexterR35/xync-image-upscale/releases)
