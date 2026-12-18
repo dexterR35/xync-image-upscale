@@ -49,7 +49,6 @@ namespace Xync
             };
             info.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
             info.EnvironmentVariables["CUDA_VISIBLE_DEVICES"] = gpu.DeviceId;
-            info.EnvironmentVariables["XYNC_COMPUTE_CAPABILITY"] = gpu.Capability.ToString();
             info.EnvironmentVariables["UPSCALE_SKIP_BROWSER"] = "1";
             info.EnvironmentVariables["XYNC_INSTANCE"] = instance;
             string tools = Path.Combine(Program.AppDir, ".runtime", "bin");

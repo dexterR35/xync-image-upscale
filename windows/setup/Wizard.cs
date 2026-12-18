@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -17,7 +18,7 @@ namespace Xync
         readonly Panel options, activity;
         readonly Label gpu, cpu, status, space, folder, phase, detail;
         readonly Button primary, secondary, browse, logs;
-        readonly CheckBox desktop, video, int8, deblur, retouch;
+        readonly CheckBox desktop, video, updates;
         readonly ProgressBar bar;
         readonly TextBox output;
         CancellationTokenSource running;
@@ -52,6 +53,25 @@ namespace Xync
                 Cursor = Cursors.Hand }, 0, y, 560, 26);
             box.CheckedChanged += delegate { UpdateSpace(); };
             return box;
+        }
+
+        void ShowPrivacyPolicy(object sender, LinkLabelLinkClickedEventArgs args)
+        {
+            // Read the exact policy in this installer before any files have been installed.
+            using (var stream = typeof(Wizard).Assembly.GetManifestResourceStream("payload"))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+            using (var reader = new StreamReader(zip.GetEntry("docs/PRIVACY.md").Open()))
+            using (var dialog = new Form { Text = "Xync Upscale privacy policy", Font = Font,
+                StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(600, 440), Padding = new Padding(12) })
+            {
+                var text = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, DetectUrls = false,
+                    Text = reader.ReadToEnd(), BorderStyle = BorderStyle.None, BackColor = dialog.BackColor };
+                var close = new Button { Dock = DockStyle.Bottom, Text = "Close", Height = 36, DialogResult = DialogResult.OK };
+                dialog.Controls.Add(text);
+                dialog.Controls.Add(close);
+                dialog.AcceptButton = dialog.CancelButton = close;
+                dialog.ShowDialog(this);
+            }
         }
 
         internal Wizard(Install install)
@@ -101,10 +121,16 @@ namespace Xync
             Copy(options, "Kandinsky BF16, FLUX VAE, BiRefNet, DDColor and YuNet", 0, 133, 572, 23, muted, 10);
             Copy(options, "Optional components", 0, 169, 550, 24, ForeColor, 11, true);
             video = Option("Video tools and RelayVSR 2× and 4× models   ·   10.6 GB", 198, job.Video);
-            int8 = Option("Kandinsky INT8 fallback   ·   4 GB", 225, job.Int8);
-            deblur = Option("DeMoE deblur   ·   93 MB   ·   Non-commercial use only", 252, job.Deblur);
-            retouch = Option("RSFNet retouch   ·   65 MB   ·   Academic and non-commercial use only", 279, job.Retouch);
-            desktop = Option("Create a desktop shortcut", 317, job.DesktopLink);
+            desktop = Option("Create a desktop shortcut", 225, job.DesktopLink);
+            updates = Option("Check GitHub for updates when Xync opens", 252, job.CheckOnStartup);
+            var privacy = Place(options, new LinkLabel { Text = "Read the privacy policy", LinkColor = accent,
+                ActiveLinkColor = ForeColor, VisitedLinkColor = accent, TextAlign = ContentAlignment.MiddleLeft },
+                20, 279, 540, 26);
+            privacy.LinkClicked += ShowPrivacyPolicy;
+            Copy(options, "Image upscaling requires BF16 support. 12 GB of VRAM is recommended.",
+                0, 305, 572, 21, muted, 9);
+            Copy(options, "Setup installs Microsoft Visual C++ x64 and Edge WebView2 if missing.",
+                0, 326, 572, 21, muted, 9);
             UpdateSpace();
 
             activity = Place(this, new Panel { Visible = false }, 32, 198, 572, 334);
@@ -148,10 +174,9 @@ namespace Xync
                     status.Text = "✓  CUDA " + pc.Cuda + "   ·   " + (job.Runtime == "cu126" ? "12.6" : "13.0") + " runtime";
                     if (pc.Capability < 75)
                     {
-                        video.Checked = int8.Checked = false;
-                        video.Enabled = int8.Enabled = false;
+                        video.Checked = false;
+                        video.Enabled = false;
                         video.Text = "  Video tools require a newer GPU";
-                        int8.Text = "  Using the standard model with compatibility settings";
                     }
                     status.ForeColor = Color.FromArgb(103, 224, 187);
                     primary.Enabled = true;
@@ -168,10 +193,8 @@ namespace Xync
 
         void UpdateSpace()
         {
-            job.Int8 = int8.Checked;
             job.Video = video.Checked;
-            job.Deblur = deblur.Checked;
-            job.Retouch = retouch.Checked;
+            job.CheckOnStartup = updates.Checked;
             job.DesktopLink = desktop.Checked;
             folder.Text = job.Root;
             var drive = new DriveInfo(Path.GetPathRoot(job.Root));

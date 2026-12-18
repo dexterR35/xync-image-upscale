@@ -1,0 +1,6 @@
+- If an update stops, **View update log** shows the step, affected file and recovery status. A missing file is reported without guessing which program removed it.
+- Setup checks SHA-256 before and after replacing application files. A failed recovery keeps remaining backups for repair.
+- Setup lets you disable startup update checks. Manual checks remain available.
+- Image upscaling requires Kandinsky BF16 and a GPU that supports BF16 computation. The old 4 GB image fallback is no longer offered or loaded. Video presets are unchanged.
+- Removed DeMoE deblur and RSFNet automatic retouch because of their non-commercial terms. Manual adjustments, restoration, colorization and existing results remain available. Previously downloaded weights stay on disk.
+- Includes the project license, source location and software and model notices.

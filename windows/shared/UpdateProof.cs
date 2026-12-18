@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace Xync
 {
@@ -12,9 +13,23 @@ namespace Xync
     {
         internal const string Installer = "Xync-Upscale-Setup-x64.exe";
         internal const string InstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\XyncUpscale";
+        internal const string AutomaticCheckValue = "CheckForUpdatesOnStartup";
         internal const string ProductId = "Xync-Upscale-9d173269-fd89-4efb-abe5-75f543990cc8";
         internal const int MaxBytes = 40 * 1024 * 1024, SignatureBytes = 384;
         internal static readonly Version Current = new Version(Assembly.GetExecutingAssembly().GetName().Version.ToString(3));
+
+        internal static bool AutomaticChecksEnabled()
+        {
+            // Older installations have no setting. If reading it fails, leave checks manual.
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(InstallKey))
+                    return key == null || Object.Equals(key.GetValue(AutomaticCheckValue, 1), 1);
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (System.Security.SecurityException) { return false; }
+        }
 
         internal static Version ParseTag(string tag)
         {

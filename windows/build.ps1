@@ -1,6 +1,6 @@
 # Build a per-user Windows x64 bootstrapper. All generated files stay in .install/build and dist.
 [CmdletBinding()]
-param([switch]$Test, [switch]$PackageOnly, [string]$ReleaseVersion = $env:XYNC_VERSION)
+param([switch]$Test, [switch]$PackageOnly, [switch]$SignedDesktop, [string]$ReleaseVersion = $env:XYNC_VERSION)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $build = Join-Path $root '.install\build'
@@ -16,7 +16,7 @@ function Build-Executable($file, $sources, $flags) {
 
 # A hosted builder has no GPU. PackageOnly affects this build step only, never
 # the installed preflight or the CUDA probe in the desktop app.
-if (!$ReleaseVersion) { $ReleaseVersion = '1.0.4' }
+if (!$ReleaseVersion) { $ReleaseVersion = '1.0.5' }
 if ($ReleaseVersion -cnotmatch '\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z' -or
     ($ReleaseVersion.Split('.') | Where-Object { [int]$_ -gt 65534 })) { throw 'Expected a three-part release version.' }
 $template = Get-Content -LiteralPath "$PSScriptRoot\shared\Version.cs" -Raw
@@ -61,7 +61,7 @@ $common = @(Get-ChildItem "$PSScriptRoot\shared\*.cs" -File | Where-Object Name 
 if ($Test) {
     $updateSources = $common + @("$PSScriptRoot\desktop\UpdateService.cs","$PSScriptRoot\setup\AppUpdate.cs","$PSScriptRoot\tests\UpdateTests.cs")
     Build-Executable "$build\UpdateTests.exe" $updateSources @('/r:System.Net.Http.dll','/r:System.Web.Extensions.dll',
-        '/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll',$keyFlag)
+        '/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/define:UPDATE_TESTS',$keyFlag)
     & "$build\UpdateTests.exe"
     if ($LASTEXITCODE) { throw 'Update tests failed.' }
 }
@@ -77,7 +77,13 @@ $flags = @('/target:winexe', $keyFlag, "/win32icon:$icon", "/win32manifest:$mani
 $webview = @("$sdk\lib\net462\Microsoft.Web.WebView2.Core.dll", "$sdk\lib\net462\Microsoft.Web.WebView2.WinForms.dll")
 $desktop = @(Get-ChildItem "$PSScriptRoot\desktop\*.cs" -File | ForEach-Object FullName)
 $hostExe = "$build\Xync Upscale.exe"
-Build-Executable $hostExe ($common + $desktop) ($flags + @($webview | ForEach-Object { "/r:$_" }))
+if ($SignedDesktop) {
+    $signed = "$root\signed\Xync Upscale.exe"
+    & "$root\release\signpath\Test-Authenticode.ps1" -Signed $signed -Original "$root\unsigned\Xync Upscale.exe" -Version $ReleaseVersion -CertificateSHA256 $env:SIGNPATH_CERT_SHA256
+    Copy-Item -LiteralPath $signed -Destination $hostExe -Force
+} else {
+    Build-Executable $hostExe ($common + $desktop) ($flags + @($webview | ForEach-Object { "/r:$_" }))
+}
 
 # Allowlist deployment files. Do not copy model caches, logs, user images or unrelated repository files.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -88,10 +94,27 @@ function Add-PayloadFile($source, $name) {
 }
 try {
     $archive = New-Object IO.Compression.ZipArchive($stream, [IO.Compression.ZipArchiveMode]::Create)
-    foreach ($file in @('deblur.py','image_exports.py','modelhub.py','photo_edits.py','previews.py',
-            'rsfnet.py','server.py','video_studio.py','workspace.py','install.ps1','install-avif.ps1','install-hash.ps1','models.json',
-            'video-models.json','comfy_nodes\xync_deblur\__init__.py','README.md')) {
+    foreach ($file in @('LICENSE','image_exports.py','modelhub.py','photo_edits.py','previews.py',
+            'server.py','video_studio.py','workspace.py','install.ps1','install-avif.ps1','install-hash.ps1','models.json',
+            'video-models.json','comfy_nodes\xync_chroma\__init__.py','CHANGELOG.md')) {
         Add-PayloadFile "$root\$file" $file
+    }
+    # Screenshots and maintainer instructions stay in the tagged source.
+    $source = "https://github.com/dexterR35/xync-image-upscale/blob/v$ReleaseVersion"
+    $readme = Get-Content -Raw -Encoding UTF8 -LiteralPath "$root\README.md"
+    $readme = $readme -replace '!\[([^\]]+)\]\(docs/screenshots/', ('[$1](' + $source + '/docs/screenshots/')
+    $readme.Replace('](release/README.md)', "]($source/release/README.md)") |
+        Set-Content -LiteralPath "$build\README.md" -Encoding UTF8
+    Add-PayloadFile "$build\README.md" 'README.md'
+    $sourceNotice = Join-Path $build 'SOURCE.txt'
+    @("Xync Upscale $ReleaseVersion - GPL-3.0-only. See LICENSE. No warranty.",
+      "Corresponding source and build scripts: https://github.com/dexterR35/xync-image-upscale/tree/v$ReleaseVersion",
+      "Third-party terms: docs/THIRD-PARTY-NOTICES.md and docs/MODEL-LICENSES.md") |
+        Set-Content -LiteralPath $sourceNotice -Encoding ASCII
+    Add-PayloadFile $sourceNotice 'SOURCE.txt'
+    foreach ($file in 'MODEL-LICENSES.md','THIRD-PARTY-NOTICES.md','CODE-SIGNING.md','PRIVACY.md',
+            'licenses\av1gpu-LICENSE.txt','licenses\av1gpu-THIRD-PARTY-NOTICES.md') {
+        Add-PayloadFile "$root\docs\$file" "docs\$file"
     }
     foreach ($dir in 'web','workflows') {
         Get-ChildItem "$root\$dir" -File | Where-Object Extension -in '.js','.css','.html','.json' | ForEach-Object {
@@ -118,7 +141,11 @@ $installer = "$dist\Xync-Upscale-Setup-x64.exe"
 Build-Executable $installer ($common + $setup + "$PSScriptRoot\desktop\ChildJob.cs") ($flags + @(
     '/define:SETUP', '/r:Microsoft.CSharp.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', "/resource:$payload,payload"))
 foreach ($binary in $installer,$hostExe) {
-    if ([Reflection.AssemblyName]::GetAssemblyName($binary).Version.ToString(3) -ne $ReleaseVersion) {
+    $info = (Get-Item -LiteralPath $binary).VersionInfo
+    if ($info.ProductName -cne 'Xync Upscale' -or $info.CompanyName -cne 'Xync' -or
+        $info.ProductVersion -cne "$ReleaseVersion.0" -or $info.FileVersion -cne "$ReleaseVersion.0" -or
+        $info.OriginalFilename -cne (Split-Path $binary -Leaf) -or
+        [Reflection.AssemblyName]::GetAssemblyName($binary).Version.ToString(3) -ne $ReleaseVersion) {
         throw "Version mismatch in $binary"
     }
 }
@@ -126,6 +153,7 @@ $hash = (Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant()
 "$hash  $(Split-Path $installer -Leaf)" | Set-Content -LiteralPath "$installer.sha256" -Encoding ASCII
 Write-Host "Built $installer ($hash)"
 if ($Test) {
+    & "$PSScriptRoot\tests\Test-Signing.ps1" -Installer $installer -ReleaseVersion $ReleaseVersion
     $target = Join-Path $build ("negative-" + [guid]::NewGuid().ToString('N') + "\Xync Upscale")
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = $installer

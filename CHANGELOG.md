@@ -1,3 +1,19 @@
+# Xync Upscale v1.0.5 (unreleased)
+
+## Windows
+
+- Xync now targets Windows only. The last Mac beta was 1.0.4.
+- **View update log** shows where an update stopped. Setup maps temporary files to their package names and records their SHA-256 digests in `update.log`.
+- Setup verifies staged and installed files. If recovery fails, it keeps the remaining backups and explains how to repair the installation.
+- Startup update checks can be disabled during setup. Manual checks remain available.
+- The release workflow supports separate Authenticode signing of the desktop and installer, pending SignPath approval and configuration.
+
+## Model and license changes
+
+- Image upscaling uses the full Kandinsky BF16 model and requests BF16 computation on all GPUs. Older GPUs without BF16 support may fail to upscale. The installer skips the old 4 GB fallback. Existing downloads stay on disk. RelayVSR video models are unchanged.
+- Removed DeMoE deblurring and RSFNet automatic retouch from the desktop and browser editions. Manual photo adjustments and previously saved results remain available. Existing model downloads are left untouched.
+- Added GPL-3.0-only for Xync's own code, source links, [model licenses](docs/MODEL-LICENSES.md) and [third-party notices](docs/THIRD-PARTY-NOTICES.md).
+
 # Xync Upscale v1.0.4
 
 [Windows x64](https://github.com/dexterR35/xync-image-upscale/releases/tag/v1.0.4) · [Mac beta for Intel and Apple Silicon](https://github.com/dexterR35/xync-image-upscale/releases/tag/mac-v1.0.4)
@@ -17,7 +33,7 @@ Both platforms now preserve shading and transparency when importing 16-bit grays
 - Reopening a photo without a mask restores its Creativity setting. Fully protected tiles avoid an extra processing pass.
 - An unreadable optional DeMoE model no longer blocks startup. **Save PNG** no longer exports the previous image while a new result is loading.
 
-Use **Check for updates** on Windows 1.0.2 or Mac 1.0.3. Updates keep compatible models and History. For older versions, follow the [installation instructions](README.md#desktop-downloads).
+Use **Check for updates** on Windows 1.0.2 or Mac 1.0.3. Updates keep compatible models and History. For older versions, follow the [1.0.4 installation instructions](https://github.com/dexterR35/xync-image-upscale/blob/v1.0.4/README.md#desktop-downloads).
 
 # Xync Upscale for Mac v1.0.3 beta
 
@@ -25,7 +41,7 @@ Use **Check for updates** on Windows 1.0.2 or Mac 1.0.3. Updates keep compatible
 - Added native Apple Silicon and Intel builds, 1×, 2× and 4×, the three Creativity presets, mask painting, separate inside and outside values, feathering, color noise reduction and optional DeMoE deblur.
 - Install the new DMG once, then download about 8.3 GB of models through the Models button. Future app updates keep compatible weights in Application Support.
 
-See the [Mac guide](mac/README.md) for hardware requirements, installation and the limits of this beta. Windows remains on v1.0.2.
+See the [Mac guide](https://github.com/dexterR35/xync-image-upscale/blob/mac-v1.0.3/mac/README.md) for hardware requirements, installation and the limits of this beta. Windows remains on v1.0.2.
 
 # Xync Upscale v1.0.2
 
@@ -36,7 +52,7 @@ See the [Mac guide](mac/README.md) for hardware requirements, installation and t
 - App updates preserve your models and library. Windows keeps its existing runtime. The Mac updater downloads an app archive without model weights.
 - Version tags build and test each selected platform on GitHub Actions, with separate releases, checksums and changelogs.
 
-Install this version manually once to enable the updater. See the [Windows](windows/README.md) and [Mac](mac/README.md) guides for instructions.
+Install this version manually once to enable the updater. See the [Windows](windows/README.md) and [Mac](https://github.com/dexterR35/xync-image-upscale/blob/mac-v1.0.2/mac/README.md) guides for instructions.
 
 # Xync Upscale v1.0.1
 

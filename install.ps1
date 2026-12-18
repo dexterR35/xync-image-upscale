@@ -7,26 +7,18 @@
     3. Models (SHA-256 verified):
          kandinsky-imagesr-2.0-bf16.safetensors  (7.96 GB, full quality)  -> models\diffusion_models
          ae.safetensors                          (0.34 GB, FLUX.1 VAE)    -> models\vae
-         kandinsky-imagesr-2.0-int8-convrot      (4.03 GB, optional, for 12 GB GPUs)
 
   Usage (from Install.bat or PowerShell):
-    install.ps1                 Normal install. Asks about the optional INT8 model on GPUs under 14 GB.
-    install.ps1 -IncludeInt8    Also download the INT8 model without asking.
-    install.ps1 -SkipInt8       Never download the INT8 model.
-    install.ps1 -IncludeRSFNet Install the academic and non-commercial RSFNet retouch model.
-    install.ps1 -IncludeDeMoE  Install the non-commercial DeMoE deblur model and examples.
-    install.ps1 -IncludeVideo Install RelayVSR 2× and 4× and the NVIDIA RTX HDR nodes.
+    install.ps1                 Install the image tools with the Kandinsky BF16 checkpoint.
+    install.ps1 -IncludeVideo   Install RelayVSR 2× and 4× and the NVIDIA RTX HDR nodes.
     install.ps1 -Verify         Also re-check SHA-256 of models that are already present.
     install.ps1 -ComfyDir PATH  Use a different ComfyUI Portable folder (same as UPSCALE_COMFY_DIR).
     -Desktop is reserved for Xync Setup after native CUDA preflight. The optional
     -SourceComfyDir and -SourceRuntimeDir must point to a trusted local install.
 #>
+[CmdletBinding()]
 param(
     [string]$ComfyDir = $env:UPSCALE_COMFY_DIR,
-    [switch]$IncludeInt8,
-    [switch]$SkipInt8,
-    [switch]$IncludeRSFNet,
-    [switch]$IncludeDeMoE,
     [switch]$IncludeVideo,
     [switch]$Verify,
     [switch]$Desktop,
@@ -48,7 +40,6 @@ if ($Desktop) {
         throw "Desktop setup requires its own ComfyUI_windows_portable directory."
     }
     $Verify = $true
-    $SkipInt8 = $true
 } elseif ($SourceComfyDir -or $SourceRuntimeDir) {
     throw "Source directories are only supported by Xync Upscale Setup."
 }
@@ -92,35 +83,6 @@ foreach ($entry in $entries) {
         $model.Folder = Split-Path $entry.path -Parent
         $Models += $model
     }
-}
-$Models += @{
-    Name = "kandinsky-imagesr-2.0-int8-convrot.safetensors"; Folder = "diffusion_models"; Size = 4032334688; Optional = $true
-    Sha = "fcc47f8ec15c32a1241acb5254b8a473b4ce4b7c59e4a1d9c5e6b383178e4b49"
-    Url = "https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI/resolve/main/kandinsky-imagesr-2.0-int8-convrot.safetensors"
-}
-if ($IncludeRSFNet) {
-    $PhotoModels += @{
-        Name = "RSFNet_map_fivek_zas.pth"; Size = 64569318
-        Sha = "9d343542ca311fb7eb868fc8c14eb24a76faa91e3eb4f8ae6468dd8de76b8118"
-        Url = "https://huggingface.co/Vicky0522/RSFNet-models/resolve/main/RSFNet_map_fivek_zas.pth"
-    }
-}
-if ($IncludeDeMoE) {
-    $code = "https://raw.githubusercontent.com/cidautai/DeMoE/b94965eff1889f99ed570cacd057d6501b1a1814"
-    $examples = "https://huggingface.co/spaces/Cidaut/DeMoE/resolve/3b1c7ee3f5465137533eb19c56619b9fe6466735/examples"
-    $PhotoModels += @(
-        @{ Name="DeMoE.pt"; Size=80848778; Sha="5b0aef148ffcb1a5572b4da6cbd33f86ed2e18639db28b46838aae46bcd011a5"; Url="https://huggingface.co/Cidaut/DeMoE/resolve/af92959bafe437a32caefe312c5b897fdd5eab66/DeMoE.pt" },
-        @{ Name="DeMoE.py"; Size=4722; Sha="9052afa02cc8dc6e2d990ecf7356a0b4a994c85e5b6c8d665ddab9c73bf3030e"; Url="$code/archs/DeMoE.py" },
-        @{ Name="arch_model.py"; Size=3759; Sha="1bbfa0bfcca0905b41b3bfd4cb7053b2c77ee6a2e6d34a320f494de34e15a8b6"; Url="$code/archs/arch_model.py" },
-        @{ Name="arch_util.py"; Size=2596; Sha="4c1907331b1e74990b814030401c8435977116f46ddb1cbfca48cf6636f147d3"; Url="$code/archs/arch_util.py" },
-        @{ Name="moeblocks.py"; Size=2412; Sha="c07ee117e413fd4ee9fbddfee63adb68bb3c220aa0da391250df6165441c372d"; Url="$code/archs/moeblocks.py" },
-        @{ Name="LICENSE"; Size=20938; Sha="47af901517d801751c0477a055c61ee18d571eddf73acc8d5423a83f56fcce57"; Url="$code/LICENSE" },
-        @{ Name="defocus.png"; Size=7215582; Sha="0f15ee1e9e132a78121d30807ac736ef2002bdfca77d3b6d6f12f7c917477b1b"; Url="$examples/defocus/1P0A1811.png" },
-        @{ Name="low_light.png"; Size=246053; Sha="c566978dafd3282daa3f00e3366444f5acd96eedd4855d88f8b109289e7a7d31"; Url="$examples/low_light/0031.png" },
-        @{ Name="global_motion.png"; Size=482386; Sha="ac968c8d9d6a584822bdbee6648414a4f8d39e93bfd4896b7a07f8afcd6d2757"; Url="$examples/global_motion/blur_4.png" },
-        @{ Name="synth_global_motion.png"; Size=984345; Sha="5df0bf03ebcf840862de3f50a41e5f849075d61ad8584831a05278fd3583b914"; Url="$examples/synth_global_motion/000050.png" },
-        @{ Name="local_motion.png"; Size=3467683; Sha="a873478349366796559b7d9c934d66bfa24a496197cf23b465c55d7a39efddd3"; Url="$examples/local_motion/12_blur.png" }
-    ) | ForEach-Object { $_.Name = "demoe\$($_.Name)"; $_ }
 }
 
 function Step($text) { Write-Host ""; Write-Host "== $text" -ForegroundColor Magenta }
@@ -317,7 +279,6 @@ Info "ComfyUI folder: $ComfyDir"
 Step "Checking this PC"
 if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) { Fail "curl.exe was not found. Windows 10 1803 or newer is required." }
 
-$vramGB = 0
 $smi = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
 if ($Desktop) {
     Ok "Native CUDA preflight passed."
@@ -339,7 +300,7 @@ if ($Desktop) {
     $name, $mem = $gpu -split ",\s*"
     $vramGB = [math]::Round([double]$mem / 1024, 1)
     Ok "GPU: $name ($vramGB GB)"
-    if ($vramGB -lt 12) { Warn "Less than 12 GB of graphics memory. Use the INT8 model or small images." }
+    if ($vramGB -lt 12) { Warn "Less than 12 GB of graphics memory. Start with small images." }
 } else {
     Warn "nvidia-smi not found. An NVIDIA GPU with a current driver is required."
 }
@@ -347,14 +308,8 @@ if ($Desktop) {
 # Work out what still needs downloading so we can check disk space first.
 $needComfy = -not (Test-PortableRuntime $ComfyDir)
 if ($needComfy) { Assert-InstallTarget $ComfyDir }
-$wantInt8 = $IncludeInt8.IsPresent
-if (-not $wantInt8 -and -not $SkipInt8 -and $vramGB -gt 0 -and $vramGB -lt 14) {
-    $answer = Read-Host "   Your GPU has $vramGB GB. Also download the smaller INT8 model (4 GB) as a fallback? [y/N]"
-    $wantInt8 = $answer -match "^(y|yes)$"
-}
-$modelsToGet = @($Models | Where-Object { -not $_.Optional -or $wantInt8 })
 $engineBytes = 0L
-foreach ($model in $modelsToGet) {
+foreach ($model in $Models) {
     $file = Join-Path $ComfyDir "ComfyUI\models\$($model.Folder)\$($model.Name)"
     $engineBytes += Get-RemainingBytes $file $model.Size
 }
@@ -435,7 +390,7 @@ if ($LASTEXITCODE -ne 0) {
 
 if ($Desktop) {
     Step "Testing CUDA"
-    # Exercise an actual kernel before downloading the large model checkpoints.
+    # Shared CUDA preflight for all tools. The image model sets its own inference dtype.
     & $Python -s -c @'
 import torch, av, aiohttp, cv2, onnxruntime, PIL, safetensors
 if not torch.cuda.is_available():
@@ -498,7 +453,7 @@ if ($IncludeVideo) {
 
 # ---------- 4. Models ----------
 Step "Models"
-foreach ($model in ($modelsToGet + $PhotoModels)) {
+foreach ($model in ($Models + $PhotoModels)) {
     $file = if ($model.Folder) {
         Join-Path $ComfyDir "ComfyUI\models\$($model.Folder)\$($model.Name)"
     } else {

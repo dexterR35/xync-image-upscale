@@ -1,6 +1,7 @@
 """Exercise an installed desktop backend with a synthetic image and temporary media."""
 import asyncio
 import io
+import json
 import os
 from pathlib import Path
 import socket
@@ -89,7 +90,10 @@ async def verify(app, temporary):
             with Image.open(server.OUTPUT / result["name"]) as image:
                 if image.size != (384, 256) or max(ImageStat.Stat(image.convert("RGB")).stddev) < 1:
                     raise RuntimeError("Unexpected dimensions or empty output.")
-                print("PASS 192x128 -> 384x256, nonblank PNG.", flush=True)
+                loader = json.loads(image.info["prompt"])["2"]["inputs"]
+                if loader["model_name"] != "kandinsky-imagesr-2.0-bf16.safetensors" or loader["compute_dtype"] != "bfloat16":
+                    raise RuntimeError("The completed prompt did not use the Kandinsky BF16 configuration.")
+                print("PASS Kandinsky BF16, 192x128 -> 384x256, nonblank PNG.", flush=True)
             await api("POST", "/shutdown")
             await asyncio.wait_for(task, 30)
     finally:

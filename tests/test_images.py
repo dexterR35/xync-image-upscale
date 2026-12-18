@@ -104,18 +104,18 @@ class ImageTests(unittest.TestCase):
             "1": {"inputs": {"image": "original.png"}},
             "4": {"inputs": {"image": ["1", 0], "upscale_factor": "2"}},
             "5": {"inputs": {"images": ["10", 0]}},
-            "8": {"class_type": server.DEBLUR_NODE, "inputs": {"blur_type": "auto"}},
+            "8": {"class_type": "XyncDeMoEDeblur", "inputs": {"blur_type": "auto"}},
             "10": None,
         }))
         Image.new("RGB", (36, 24)).save(path, pnginfo=metadata)
         item, = server.read_library(0)["items"]
         self.assertEqual(item["factor"], "2")
-        self.assertIsNone(item["deblur_order"])
+        self.assertNotIn("deblur_order", item)
 
     def test_retouch_without_sliders_and_webp_export_keep_alpha(self):
         path = server.OUTPUT / "Upscale_00001_.png"
         Image.new("RGBA", (36, 24), (25, 50, 75, 96)).save(path)
-        item = server.render_photo(path, path, "retouch", {}, False, 0)
+        item = server.render_photo(path, path, "retouch", {}, False)
         edited = server.OUTPUT / item["name"]
         with Image.open(edited) as saved:
             self.assertEqual(saved.getpixel((0, 0)), (25, 50, 75, 96))

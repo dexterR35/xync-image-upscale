@@ -268,14 +268,11 @@ internal sealed class QueueTest : Form
             await Screenshot("restored");
             if (!live)
             {
-                foreach (string tool in new[] { "deblur", "background" })
-                {
-                    await view.ExecuteScriptAsync("document.getElementById('tool-" + tool + "').click()");
-                    await WaitFor(tool + " keeps queue and source", "q('#tool-" + tool + "').getAttribute('aria-selected')==='true'" +
-                        " && visible('.queue-job[data-state=running]') && q('#original').naturalWidth===96 && !visible('#canvas-progress')");
-                    await view.ExecuteScriptAsync("document.getElementById('tool-upscale').click()");
-                    await AssertRecovered();
-                }
+                await view.ExecuteScriptAsync("document.getElementById('tool-background').click()");
+                await WaitFor("background keeps queue and source", "q('#tool-background').getAttribute('aria-selected')==='true'" +
+                    " && visible('.queue-job[data-state=running]') && q('#original').naturalWidth===96 && !visible('#canvas-progress')");
+                await view.ExecuteScriptAsync("document.getElementById('tool-upscale').click()");
+                await AssertRecovered();
                 Check(submitted == 1 && uploaded == 1 && restored >= 2, "Navigation re-submitted or lost the job.");
             }
             state = "complete";

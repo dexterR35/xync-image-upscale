@@ -1,5 +1,7 @@
 """Windows workspace integration checks. No GPU or network needed."""
 import asyncio
+import json
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -11,6 +13,33 @@ from workspace import workspace_page
 
 
 class DesktopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_retired_models_are_unavailable_even_with_legacy_settings(self):
+        routes = [route.resource.canonical for route in server.create_app().router.routes()]
+        self.assertFalse(any("deblur" in path for path in routes))
+        options = dict(decode=["exact_stock_pixel_blend"],
+                       attention=["default"], timestep=["auto"])
+        with self.assertRaises(web.HTTPBadRequest):
+            server.job_settings({"deblur_order": "before"}, options)
+        settings = server.job_settings({"chroma_denoise": True}, options)
+        graph = server.workflow("image.png", settings)
+        self.assertEqual(graph["9"]["class_type"], "XyncChromaDenoise")
+        for data in ({"mode": "regions", "preview": True}, {"mode": "retouch", "strength": 30}):
+            with self.assertRaises(web.HTTPBadRequest):
+                await server.photo(SimpleNamespace(json=AsyncMock(return_value=data)))
+
+    def test_available_models_have_a_license_entry(self):
+        root = Path(__file__).resolve().parents[1]
+        inventory = (root / "docs/MODEL-LICENSES.md").read_text(encoding="utf-8").split("## Features excluded")[0]
+        for manifest in ("models.json", "video-models.json"):
+            for entry in json.loads((root / manifest).read_text(encoding="utf-8")):
+                self.assertIn(Path(entry["path"]).name, inventory)
+        images = json.loads((root / "models.json").read_text(encoding="utf-8"))
+        self.assertEqual([entry["path"] for entry in images if entry["path"].startswith("diffusion_models/")],
+                         ["diffusion_models/" + server.MODEL])
+        setup = (root / "install.ps1").read_text(encoding="utf-8").lower()
+        for name in ("demoe", "rsfnet", "kandinsky-imagesr-2.0-int8", "includeint8", "skipint8"):
+            self.assertNotIn(name, setup)
+
     def test_browser_has_no_update_endpoints(self):
         with patch.object(server, "DESKTOP_INSTANCE", None):
             app = server.create_app()
@@ -55,35 +84,55 @@ class DesktopTests(unittest.IsolatedAsyncioTestCase):
                 if expected:
                     self.assertEqual("no-store", response.headers["Cache-Control"])
 
-    def test_model_choice_is_allowlisted_and_requires_installed_weights(self):
-        defaults = dict(precision=["bfloat16"], decode=["exact_stock_pixel_blend"],
-                        attention=["default"], timestep=["auto"])
-        with patch.object(server, "INT8_PATH") as weights:
-            weights.is_file.return_value = False
-            bf16 = server.job_settings({}, defaults)
-            self.assertEqual(server.MODEL, server.workflow("image.png", bf16)["2"]["inputs"]["model_name"])
-            with self.assertRaises(web.HTTPBadRequest):
-                server.job_settings({"checkpoint": "int8"}, defaults)
-            weights.is_file.return_value = True
-            int8 = server.job_settings({"checkpoint": "int8"}, defaults)
-            self.assertEqual(server.INT8_MODEL, server.workflow("image.png", int8)["2"]["inputs"]["model_name"])
-            with self.assertRaises(web.HTTPBadRequest):
-                server.job_settings({"checkpoint": "../other.safetensors"}, defaults)
+    def test_kandinsky_bf16_is_fixed_for_all_image_scales(self):
+        defaults = dict(decode=["exact_stock_pixel_blend"], attention=["default"], timestep=["auto"])
+        for scale in ("1", "2", "4"):
+            with self.subTest(scale=scale):
+                job = server.job_settings({"factor": scale}, defaults)
+                graph = server.workflow("image.png", job)
+                self.assertEqual(graph["2"]["inputs"], {
+                    "model_name": "kandinsky-imagesr-2.0-bf16.safetensors", "compute_dtype": "bfloat16",
+                    "fast_gelu_fusion": False, "exact_mode": False,
+                })
+                self.assertEqual(graph["4"]["inputs"]["upscale_factor"], scale)
+        for invalid in ({"checkpoint": "int8"}, {"checkpoint": "../other.safetensors"},
+                        {"precision": "float16"}, {"precision": "auto"}):
+            with self.subTest(payload=invalid), self.assertRaises(web.HTTPBadRequest):
+                server.job_settings(invalid, defaults)
 
-    def test_pascal_uses_compatibility_settings(self):
-        opts = dict(precision=["auto", "bfloat16"], decode=["exact_stock_pixel_blend"],
-                    attention=["default"], timestep=["auto"])
-        with patch.object(server, "GPU_SM", 61), patch.object(server, "INT8_PATH") as weights:
-            weights.is_file.return_value = True
-            loader = server.workflow("image.png", server.job_settings({}, opts))["2"]["inputs"]
-            self.assertEqual(loader["compute_dtype"], "auto")
-            self.assertTrue(loader["exact_mode"])
-            with self.assertRaises(web.HTTPBadRequest):
-                server.job_settings({"checkpoint": "int8"}, opts)
-        with patch.object(server, "GPU_SM", 120):
-            settings = server.job_settings({}, opts)
-            self.assertEqual(settings["precision"], "bfloat16")
-            self.assertFalse(settings["exact_mode"])
+    async def test_engine_without_bf16_reports_unavailable_before_submit(self):
+        request = SimpleNamespace(app={server.STATE: {}})
+
+        async def engine(request, path):
+            if path == "/system_stats":
+                return {"devices": [{"type": "cuda"}]}
+            node = path.rsplit("/", 1)[-1]
+            required = {"compute_dtype": ["COMBO", {"options": ["auto", "float16"]}]}
+            return {node: {"input": {"required": required}}}
+
+        with patch.object(server, "comfy", engine), patch.object(server.MODEL_HUB, "missing", return_value=[]):
+            reply = json.loads((await server.status(request)).text)
+            self.assertFalse(reply["ready"])
+            self.assertIn("BF16", reply["message"])
+            with self.assertRaises(web.HTTPServiceUnavailable):
+                await server.engine_options(request)
+
+    async def test_incomplete_engine_schema_returns_a_setup_message(self):
+        request = SimpleNamespace(app={server.STATE: {}})
+
+        async def engine(request, path):
+            if path == "/system_stats":
+                return {"devices": [{"type": "cuda"}]}
+            node = path.rsplit("/", 1)[-1]
+            return {node: {"input": {"required": {"compute_dtype": field}}}}
+
+        with patch.object(server, "comfy", engine), patch.object(server.MODEL_HUB, "missing", return_value=[]):
+            for field in (["COMBO"], ["COMBO", None], ["COMBO", {"options": "bfloat16"}]):
+                with self.subTest(field=field):
+                    reply = json.loads((await server.status(request)).text)
+                    self.assertFalse(reply["ready"])
+                    self.assertIn("compute_dtype", reply["message"])
+                    self.assertNotIn("options", request.app[server.STATE])
 
 
 class UpdateGateTests(unittest.IsolatedAsyncioTestCase):

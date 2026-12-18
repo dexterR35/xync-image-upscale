@@ -25,31 +25,24 @@ sys.path.insert(0, str(ROOT))
 import photo_edits
 import previews
 from image_exports import Exports, export_sizes
-import rsfnet
 from modelhub import ModelHub
-import deblur
 from video_studio import VideoStudio
 from workspace import workspace_page
 
 COMFY = Path(sys.executable).resolve().parents[1]
 DESKTOP_INSTANCE = os.environ.get("XYNC_INSTANCE")
-GPU_SM = int(os.environ.get("XYNC_COMPUTE_CAPABILITY", "80")) if DESKTOP_INSTANCE else 80
 PORT = int(os.environ["XYNC_PORT"]) if DESKTOP_INSTANCE else 8012
 ENGINE_PORT = int(os.environ["XYNC_ENGINE_PORT"]) if DESKTOP_INSTANCE else 8191
 URL = f"http://127.0.0.1:{PORT}"
 UPSTREAM = f"http://127.0.0.1:{ENGINE_PORT}"
 MODEL = "kandinsky-imagesr-2.0-bf16.safetensors"
-INT8_MODEL = "kandinsky-imagesr-2.0-int8-convrot.safetensors"
-INT8_PATH = COMFY / "ComfyUI" / "models" / "diffusion_models" / INT8_MODEL
+MODEL_DTYPE = "bfloat16"
 SETUP = "Xync Upscale Setup" if DESKTOP_INSTANCE else "Install.bat"
-ADD_DEBLUR = ("Run Xync Upscale Setup and select DeMoE deblur." if DESKTOP_INSTANCE
-              else "Run Install.bat -IncludeDeMoE to enable Deblur.")
 VAE = "ae.safetensors"
 LOADER = "KandinskyImageSR2Loader"
 UPSCALE = "KandinskyImageSR2Upscale"
 MASKED = "KandinskyImageSR2MaskedDualUpscale"
 ATTENTION = "ModelAttentionBackend"
-DEBLUR_NODE = "XyncDeMoEDeblur"
 MASK_NAME = re.compile(r"protect_[0-9a-f]{32}\.png")
 MASK_EDGE = 1536
 INPUT = ROOT / "input"
@@ -63,7 +56,6 @@ CUTOUT_NAME = re.compile(rf"(?:Upscale_\d+|{EDIT_STEM})_cutout_\d+_\.png")
 BG_MODEL = "birefnet.safetensors"
 COLOR_MODEL = ROOT / ".runtime" / "models" / "ddcolor_paper_tiny.onnx"
 FACE_MODEL = ROOT / ".runtime" / "models" / "face_detection_yunet_2023mar.onnx"
-RETOUCH_MODEL = ROOT / ".runtime" / "models" / "RSFNet_map_fivek_zas.pth"
 # Local usage analytics: one JSON line per finished job. Never leaves this PC.
 ANALYTICS = ROOT / "analytics.jsonl"
 INPUT_NAME = re.compile(r"[0-9a-f]{32}\.(jpg|png|webp)")
@@ -126,12 +118,22 @@ async def engine_options(request):
         )
         if not loader or not upscale or not masked:
             raise web.HTTPServiceUnavailable(text="Upscale setup needs attention. See comfy.log.")
+
+        def choices(inputs, name):
+            field = inputs.get(name)
+            if isinstance(field, list) and len(field) > 1 and isinstance(field[1], dict):
+                values = field[1].get("options")
+                if isinstance(values, list):
+                    return values
+            raise web.HTTPServiceUnavailable(text=f"Incompatible engine setting ({name}). Check the installed nodes.")
+
+        if MODEL_DTYPE not in choices(loader, "compute_dtype"):
+            raise web.HTTPServiceUnavailable(text="The Kandinsky loader does not support BF16. Update the Kandinsky nodes.")
         state["options"] = {
-            "precision": loader["compute_dtype"][1]["options"],
-            "decode": upscale["vae_decode_mode"][1]["options"],
-            "timestep": upscale["one_step_t_override"][1]["options"],
-            "mask_timestep": masked["one_step_t_override_protect"][1]["options"],
-            "attention": ["default"] + (attention["attention"][1]["options"] if attention else []),
+            "decode": choices(upscale, "vae_decode_mode"),
+            "timestep": choices(upscale, "one_step_t_override"),
+            "mask_timestep": choices(masked, "one_step_t_override_protect"),
+            "attention": ["default"] + (choices(attention, "attention") if attention else []),
         }
     return state["options"]
 
@@ -140,7 +142,6 @@ async def status(request):
     state = request.app[STATE]
     missing = any(Path(entry["path"]).name in (MODEL, VAE) for entry in MODEL_HUB.missing())
     try:
-        # engine_options() also confirms the Kandinsky nodes loaded; its values are only needed by job_settings().
         stats, _ = await asyncio.gather(comfy(request, "/system_stats"), engine_options(request))
     except web.HTTPServiceUnavailable as error:
         return web.json_response({"ready": False, "message": error.text})
@@ -153,7 +154,7 @@ async def status(request):
     if gpu is None:
         return web.json_response({"ready": False, "message": "Local acceleration unavailable. See comfy.log."})
     message = f"Setup files are missing. Run {SETUP}." if missing else "Engine ready"
-    return web.json_response({"ready": not missing, "message": message, "int8": GPU_SM >= 75 and INT8_PATH.is_file()})
+    return web.json_response({"ready": not missing, "message": message})
 
 
 def store_upload(data):
@@ -263,30 +264,26 @@ def job_settings(payload, options):
             raise web.HTTPBadRequest(text=f"Invalid {key.replace('_', ' ')}.")
         return value
 
+    if payload.get("checkpoint", "bf16") != "bf16" or payload.get("precision", MODEL_DTYPE) != MODEL_DTYPE:
+        raise web.HTTPBadRequest(text="Image upscaling requires Kandinsky BF16. Reload the workspace.")
     settings = {
-        "checkpoint": choice("checkpoint", "bf16", ("bf16", "int8") if GPU_SM >= 75 and INT8_PATH.is_file() else ("bf16",)),
+        "checkpoint": "bf16",
         "factor": choice("factor", "2", ("1", "2", "4")),
         "creativity": number("creativity", 4, 0, 8),
         "overlap": number("overlap", .25, 0, .75, integer=False),
         "tile_batch_size": number("tile_batch_size", 1, 1, 8),
-        # Best-quality defaults; the UI no longer sends engine settings.
         "decode": choice("decode", "exact_stock_pixel_blend", options["decode"]),
-        "precision": choice("precision", "auto" if GPU_SM < 80 else "bfloat16", options["precision"]),
         "attention": choice("attention", "default", options["attention"]),
         "timestep": choice("timestep", "auto", options["timestep"]),
-        "exact_mode": choice("exact_mode", GPU_SM < 75, (False, True)),
+        "exact_mode": choice("exact_mode", False, (False, True)),
     }
     if type(settings["exact_mode"]) is not bool:
         raise web.HTTPBadRequest(text="Invalid exact mode.")
     settings["chroma_denoise"] = payload.get("chroma_denoise", False)
     if type(settings["chroma_denoise"]) is not bool:
         raise web.HTTPBadRequest(text="Invalid color denoise option.")
-    order = choice("deblur_order", "off", ("off", "before", "after"))
-    if order != "off":
-        if not deblur.available():
-            raise web.HTTPServiceUnavailable(text=ADD_DEBLUR)
-        settings["deblur_order"] = order
-        settings["deblur_mode"] = choice("deblur_mode", "auto", ("auto", *deblur.MODES))
+    if payload.get("deblur_order", "off") != "off":
+        raise web.HTTPBadRequest(text="Deblur is no longer available. Reload the workspace.")
     mask = payload.get("mask")
     if mask is not None:
         if local_file(INPUT, mask, MASK_NAME) is None:
@@ -311,8 +308,8 @@ def workflow(image, settings):
     graph = {
         "1": {"class_type": "LoadImage", "inputs": {"image": image}},
         "2": {"class_type": LOADER, "inputs": {
-            "model_name": INT8_MODEL if settings.get("checkpoint") == "int8" else MODEL,
-            "compute_dtype": settings["precision"],
+            "model_name": MODEL,
+            "compute_dtype": MODEL_DTYPE,
             "fast_gelu_fusion": False, "exact_mode": settings["exact_mode"]}},
         "3": {"class_type": "VAELoader", "inputs": {"vae_name": VAE}},
         "4": {"class_type": MASKED if masked else UPSCALE, "inputs": inputs},
@@ -333,14 +330,6 @@ def workflow(image, settings):
     if settings.get("chroma_denoise"):
         graph["9"] = {"class_type": "XyncChromaDenoise", "inputs": {"image": ["1", 0]}}
         inputs["image"] = ["9", 0]
-    if order := settings.get("deblur_order"):
-        graph["8"] = {"class_type": DEBLUR_NODE, "inputs": {
-            "image": inputs["image"] if order == "before" else ["4", 0], "blur_type": settings["deblur_mode"],
-        }}
-        if order == "before":
-            inputs["image"] = ["8", 0]
-        else:
-            graph["5"]["inputs"]["images"] = ["8", 0]
     if settings.get("source_alpha"):
         graph["10"] = {"class_type": "JoinImageWithAlpha", "inputs": {
             "image": graph["5"]["inputs"]["images"], "alpha": ["1", 1]}}
@@ -411,7 +400,7 @@ async def submit(request):
         details = {
             "source_name": source_name, "image": image, "source_size": [width, height],
             "notes": notes.strip(), **{key: settings.get(key) for key in
-                ("factor", "checkpoint", "creativity", "chroma_denoise", "deblur_order", "deblur_mode")},
+                ("factor", "checkpoint", "creativity", "chroma_denoise")},
         } if client else {}
         prompt_id = await enqueue_prompt(request, prompt, source, client, **details)
     except FileNotFoundError:
@@ -521,9 +510,6 @@ def job_result(request, prompt_id, entry):
         out_of_memory = re.search(r"out of memory|cuda error:.*memory", error, re.IGNORECASE)
         message = ("Ran out of graphics memory. Use one tile at a time or try a lower scale."
                    if out_of_memory else "Upscaling failed. See comfy.log.")
-        if failure.get("node_type") == DEBLUR_NODE:
-            message = ("Deblur ran out of graphics memory. Try Deblur Before upscale or use a lower scale."
-                       if out_of_memory else "Deblur failed during upscale. See comfy.log.")
         track_finish(request, prompt_id, "failed", entry, error="out_of_memory" if out_of_memory else "error")
         return {"state": "failed", "message": message}
     images = entry["outputs"].get("5", {}).get("images", [])
@@ -837,18 +823,6 @@ def asset_info(path):
             factor, creativity = None, None
     except (AttributeError, ValueError, TypeError):
         input_asset = None
-    deblur_order = deblur_mode = None
-    try:
-        node = graph["8"]
-        mode = node["inputs"]["blur_type"]
-        if node["class_type"] == DEBLUR_NODE and mode in ("auto", *deblur.MODES):
-            if graph["4"]["inputs"]["image"] == ["8", 0]:
-                deblur_order, deblur_mode = "before", mode
-            elif (graph["5"]["inputs"]["images"] == ["8", 0]
-                  or graph.get("10", {}).get("inputs", {}).get("image") == ["8", 0]):
-                deblur_order, deblur_mode = "after", mode
-    except (AttributeError, KeyError, TypeError):
-        pass
     source_path = (local_file(INPUT, source, INPUT_NAME) or local_file(OUTPUT, input_asset, ASSET_NAME)
                    or local_file(OUTPUT, input_asset, CUTOUT_NAME))
     try:
@@ -869,8 +843,6 @@ def asset_info(path):
         "source_name": source_name[:255] if isinstance(source_name, str) else "",
         "cutout": latest_cutout(path),
         "chroma_denoise": isinstance(graph.get("9"), dict) and graph["9"].get("class_type") == "XyncChromaDenoise",
-        "deblur_order": deblur_order,
-        "deblur_mode": deblur_mode,
     }
 
 
@@ -1027,21 +999,17 @@ def save_photo(image, label, metadata):
     return asset_info(output)
 
 
-def render_photo(path, base, mode, settings, preview, strength, face_color=0, cleanup=45, color_intensity=100):
+def render_photo(path, base, mode, settings, preview, face_color=0, cleanup=45, color_intensity=100):
     with Image.open(base) as image:
         if image.width * image.height > THUMBNAIL_PIXELS:
             raise ValueError("Photo editing supports images up to 64 megapixels.")
         if preview:
             image.thumbnail((1440, 1440), Image.Resampling.LANCZOS)
-        if mode in ("retouch", "regions"):
-            if strength or mode == "regions":
-                edited = rsfnet.render(image, base, RETOUCH_MODEL, strength / 100, regions=mode == "regions")
-            else:
-                # Keep the working pixels independent of the file and restore alpha after edits.
-                edited = image if settings else image.convert("RGB")
+        if mode == "retouch":
+            edited = image if settings else image.convert("RGB")
         else:
             edited = photo_edits.restore(image, COLOR_MODEL, mode == "colorized", cleanup, color_intensity)
-        if settings and mode != "regions":
+        if settings:
             if mode == "restored" or (mode == "colorized" and not color_intensity):
                 settings = {key: value for key, value in settings.items() if key not in ("warmth", "saturation")}
             edited = photo_edits.retouch(edited, settings)
@@ -1052,7 +1020,7 @@ def render_photo(path, base, mode, settings, preview, strength, face_color=0, cl
             photo_edits.improve_face_color(edited, faces, face_color / 100)
         if "A" in image.getbands() or "transparency" in image.info:
             edited.putalpha(image.convert("RGBA").getchannel("A"))
-        if mode in ("retouch", "regions") and "icc_profile" in image.info:
+        if mode == "retouch" and "icc_profile" in image.info:
             edited.info["icc_profile"] = image.info["icc_profile"]
     if preview:
         data = io.BytesIO()
@@ -1066,65 +1034,6 @@ def render_photo(path, base, mode, settings, preview, strength, face_color=0, cl
     return save_photo(edited, "Retouched" if mode == "retouch" else mode.title(), metadata)
 
 
-def render_deblur(path, input_file, mode, source_name):
-    with Image.open(path) as image:
-        if image.width * image.height > THUMBNAIL_PIXELS:
-            raise ValueError("Deblur supports images up to 64 megapixels.")
-        restored, selected = deblur.restore(image, mode)
-    metadata = PngImagePlugin.PngInfo()
-    metadata.add_text("upscale_studio", json.dumps({
-        "deblur_source" if input_file else "source_asset": path.name,
-        "source_name": source_name,
-        "deblur_mode": mode,
-        "deblur_expert": selected,
-    }))
-    return {**save_photo(restored, "Deblurred", metadata), "deblur_expert": selected}
-
-
-async def deblur_request(request):
-    try:
-        payload = await request.json()
-    except ValueError:
-        raise web.HTTPBadRequest(text="Invalid deblur request.")
-    if not isinstance(payload, dict) or payload.get("mode") not in ("auto", *deblur.MODES):
-        raise web.HTTPBadRequest(text="Choose a valid blur type.")
-    if not deblur.available():
-        raise web.HTTPServiceUnavailable(text=ADD_DEBLUR)
-    input_file = "image" in payload
-    source_name = payload.get("source_name", "")
-    if not isinstance(source_name, str):
-        raise web.HTTPBadRequest(text="Invalid source name.")
-    async with request.app[STATE]["photo_lock"]:
-        if input_file:
-            source = local_file(INPUT, payload.get("image"), INPUT_NAME)
-        else:
-            name = payload.get("asset")
-            source = local_file(OUTPUT, name, ASSET_NAME) or local_file(OUTPUT, name, CUTOUT_NAME)
-        if source is None:
-            raise web.HTTPNotFound(text="Choose an image to deblur.")
-        try:
-            item = await asyncio.to_thread(render_deblur, source, input_file, payload["mode"], source_name[:255])
-        except Image.DecompressionBombError:
-            raise web.HTTPBadRequest(text="Deblur supports images up to 64 megapixels.")
-        except ValueError as error:
-            raise web.HTTPBadRequest(text=str(error))
-        except Exception:
-            logging.exception("Deblur failed")
-            raise web.HTTPInternalServerError(text="Deblur could not process this image. See server.err.log.")
-    return web.json_response(item)
-
-
-async def deblur_example(request):
-    mode = request.match_info["mode"]
-    mode = "global_motion" if mode == "auto" else mode
-    if mode not in deblur.MODES:
-        raise web.HTTPNotFound()
-    path = deblur.DIRECTORY / (mode + ".png")
-    if not path.is_file():
-        raise web.HTTPNotFound(text=ADD_DEBLUR)
-    return web.FileResponse(path)
-
-
 async def photo(request):
     try:
         payload = await request.json()
@@ -1133,8 +1042,7 @@ async def photo(request):
     if not isinstance(payload, dict):
         raise web.HTTPBadRequest(text="Invalid photo edit.")
     mode, preview = payload.get("mode"), payload.get("preview", False)
-    if (mode not in ("retouch", "regions", "restored", "colorized") or type(preview) is not bool
-            or (mode == "regions" and not preview)):
+    if mode not in ("retouch", "restored", "colorized") or type(preview) is not bool:
         raise web.HTTPBadRequest(text="Invalid photo edit.")
     settings = payload.get("settings", {})
     if not isinstance(settings, dict) or any(
@@ -1149,17 +1057,13 @@ async def photo(request):
         raise web.HTTPBadRequest(text="Color intensity must be between 0 and 150.")
     if mode == "colorized" and color_intensity and not COLOR_MODEL.is_file():
         raise web.HTTPServiceUnavailable(text=f"DDColor is missing. Run {SETUP} to enable colorization.")
-    strength = payload.get("strength", 0)
-    if type(strength) is not int or not 0 <= strength <= 100:
-        raise web.HTTPBadRequest(text="Invalid RSFNet strength.")
+    if payload.get("strength", 0) != 0:
+        raise web.HTTPBadRequest(text="Automatic retouch is no longer available. Reload the workspace.")
     face_color = payload.get("face_color", 0)
     if type(face_color) is not int or not 0 <= face_color <= 100:
         raise web.HTTPBadRequest(text="Invalid face color strength.")
     if face_color and (mode == "retouch" or (mode == "colorized" and color_intensity)) and not FACE_MODEL.is_file():
         raise web.HTTPServiceUnavailable(text=f"Run {SETUP} for face color correction, or set Face color to 0%.")
-    if (mode == "regions" or (mode == "retouch" and strength)) and not RETOUCH_MODEL.is_file():
-        raise web.HTTPServiceUnavailable(text="Run Xync Upscale Setup and select RSFNet retouch." if DESKTOP_INSTANCE
-                                         else "Run Install.bat -IncludeRSFNet to enable automatic retouch.")
     async with request.app[STATE]["photo_lock"]:
         path = local_file(OUTPUT, request.match_info["name"], ASSET_NAME)
         if path is None:
@@ -1172,7 +1076,7 @@ async def photo(request):
                 raise web.HTTPNotFound(text="This background-removed copy is unavailable.")
         try:
             result = await asyncio.to_thread(render_photo, path, base, mode, settings, preview,
-                                             strength, face_color, cleanup, color_intensity)
+                                             face_color, cleanup, color_intensity)
         except Image.DecompressionBombError:
             raise web.HTTPBadRequest(text="Photo editing supports images up to 64 megapixels.")
         except ValueError as error:
@@ -1378,8 +1282,7 @@ def create_app():
                     web.get("/exports/{id}", app[EXPORTS].get),
                     web.post("/library/{name}/cutout", cutout),
                     web.post("/cutout", cutout),
-                    web.post("/library/{name}/photo", photo), web.post("/deblur", deblur_request),
-                    web.get("/deblur/examples/{mode}", deblur_example),
+                    web.post("/library/{name}/photo", photo),
                     web.delete("/library/{name}", delete_asset),
                     web.post("/shutdown", shutdown),
                     web.get("/analytics", analytics),
@@ -1426,7 +1329,7 @@ async def run():
                      "--offline", "--disable-assets", "--database-url", "sqlite:///:memory:",
                      "--extra-model-paths-config", str(node_paths),
                      "--disable-all-custom-nodes", "--whitelist-custom-nodes", "ComfyUI-Kandinsky-ImageSR2",
-                     "xync_deblur", "ComfyUI_Nvidia_VFX_Nodes",
+                     "xync_chroma", "ComfyUI_Nvidia_VFX_Nodes",
                      "--input-directory", str(INPUT), "--output-directory", str(OUTPUT),
                      "--user-directory", str(ROOT / ".runtime" / "user"),
                      "--temp-directory", str(ROOT / ".runtime" / "temp")],

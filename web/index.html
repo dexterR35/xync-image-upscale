@@ -1,10 +1,9 @@
 <!-- workspace:scripts -->
-  <script defer src="/assets/studio.js?v=20"></script>
+  <script defer src="/assets/studio.js?v=22"></script>
   <script defer src="/assets/analytics.js?v=9"></script>
 <!-- workspace:tabs -->
     <nav class="tool-tabs" role="tablist" aria-label="Image tools">
       <button type="button" role="tab" data-tool="upscale" id="tool-upscale" aria-selected="true" aria-controls="tool-workspace">Upscale</button>
-      <button type="button" role="tab" data-tool="deblur" id="tool-deblur" aria-selected="false" tabindex="-1" aria-controls="tool-workspace">Deblur</button>
       <button type="button" role="tab" data-tool="background" id="tool-background" aria-selected="false" tabindex="-1" aria-controls="tool-workspace">Remove background</button>
     </nav>
 <!-- workspace:actions -->
@@ -21,7 +20,6 @@
             <label><input type="radio" name="factor" value="4"><span><b>4×</b><small>Print</small></span></label>
           </div>
           <p id="scale-note" class="hint">Double the image dimensions.</p>
-          <label class="switch" id="int8-option" hidden><input type="checkbox" id="use-int8"><span class="track" aria-hidden="true"></span><span>Use smaller INT8 model</span></label>
         </fieldset>
 
         <section class="card" data-tool-panel="upscale">
@@ -59,47 +57,10 @@
         </section>
 
         <section class="card" data-tool-panel="upscale">
-          <label class="switch"><input type="checkbox" id="upscale-deblur" aria-controls="upscale-deblur-options"><span class="track" aria-hidden="true"></span><span>Deblur with upscale</span></label>
-          <div id="upscale-deblur-options" hidden>
-            <div class="segments deblur-modes" role="group" aria-label="Deblur order">
-              <label><input type="radio" name="upscale-deblur-order" value="before" checked><span><b>Before upscale</b></span></label>
-              <label><input type="radio" name="upscale-deblur-order" value="after"><span><b>After upscale</b></span></label>
-            </div>
-            <p class="hint" id="upscale-deblur-hint">Before is recommended for a blurry source.</p>
-            <label class="row-label" for="upscale-deblur-mode">Blur type</label>
-            <select id="upscale-deblur-mode">
-              <option value="auto">Auto</option>
-              <option value="defocus">Defocus</option>
-              <option value="low_light">Low-Light</option>
-              <option value="global_motion">Global-Motion</option>
-              <option value="synth_global_motion">Synth-Global-Motion</option>
-              <option value="local_motion">Local-Motion</option>
-            </select>
-          </div>
-        </section>
-
-        <section class="card" data-tool-panel="upscale">
           <label for="notes" class="row-label">Prompt / notes <span>Optional</span></label>
           <textarea id="notes" rows="3" maxlength="1000" placeholder="Add a note for this upscale…" aria-describedby="notes-help"></textarea>
           <p id="notes-help" class="hint">Saved with the PNG metadata.</p>
         </section>
-
-        <fieldset class="card" id="deblur-settings" data-tool-panel="deblur" hidden>
-          <legend class="card-title">Blur type</legend>
-          <div class="segments deblur-modes">
-            <label><input type="radio" name="blur" value="auto" checked><span><b>Auto</b></span></label>
-            <label><input type="radio" name="blur" value="defocus"><span><b>Defocus</b></span></label>
-            <label><input type="radio" name="blur" value="low_light"><span><b>Low-Light</b></span></label>
-            <label><input type="radio" name="blur" value="global_motion"><span><b>Global-Motion</b></span></label>
-            <label><input type="radio" name="blur" value="synth_global_motion"><span><b>Synth-Global-Motion</b></span></label>
-            <label><input type="radio" name="blur" value="local_motion"><span><b>Local-Motion</b></span></label>
-          </div>
-          <p id="deblur-hint" class="hint"></p>
-          <label class="deblur-input" id="deblur-input" hidden>
-            <input id="deblur-use-result" type="checkbox" checked> Use current result
-          </label>
-          <button id="deblur-example" type="button" class="btn btn--ghost">Load example</button>
-        </fieldset>
 
         <section class="card" data-tool-panel="background" hidden>
           <div class="card-title">Background</div>
@@ -206,12 +167,6 @@
             </div>
             <div id="photo-restoration-inputs" class="photo-settings"></div>
           </fieldset>
-          <div id="retouch-settings" class="photo-settings">
-            <button type="button" id="photo-auto" class="btn">Auto retouch · RSFNet</button>
-            <div id="photo-auto-settings" class="photo-settings" hidden>
-              <label><input id="photo-regions" type="checkbox"> Show adjustment regions</label>
-            </div>
-          </div>
           <div class="photo-actions">
             <h3>Adjustments</h3>
             <button type="button" id="photo-reset" class="btn btn--ghost">Reset</button>

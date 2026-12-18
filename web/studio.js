@@ -46,22 +46,17 @@ let maskHasPaint = false;
 let shown;
 let tool = "upscale";
 const toolTabs = [...document.querySelectorAll(".tool-tabs [data-tool]")];
-const blurResult = byId("deblur-use-result");
-const blurModes = {
-  auto: ["Auto", "Let DeMoE choose the blur type."],
-  defocus: ["Defocus", "For missed focus or soft lens blur."],
-  low_light: ["Low-Light", "For blur in dim or night photos."],
-  global_motion: ["Global-Motion", "For camera shake across the photo."],
-  synth_global_motion: ["Synth-Global-Motion", "Use the expert trained on simulated camera shake."],
-  local_motion: ["Local-Motion", "For movement in part of the frame."],
-};
-const selectedBlur = () => form.querySelector('input[name="blur"]:checked').value;
-const deblurAsset = () => shown && (blurResult.checked || !file) ? shown : null;
-const upscaleDeblur = byId("upscale-deblur");
-const upscaleBlurMode = byId("upscale-deblur-mode");
-const upscaleBlurOrder = () => form.querySelector('input[name="upscale-deblur-order"]:checked').value;
 
 const selectedFactor = () => form.querySelector('input[name="factor"]:checked').value;
+// Older History entries and saved preferences can store numbers or strings.
+function restoreScaleSettings(settings, restoreCreativity = true) {
+  const {factor, creativity: value} = settings;
+  if ([1, 2, 4, "1", "2", "4"].includes(factor)) form.elements.factor.value = String(factor);
+  if (restoreCreativity && (typeof value === "number" || typeof value === "string") && /^[0-8]$/.test(value)) {
+    creativity.value = String(value);
+  }
+}
+
 const uploadFormats = "PNG, JPEG, WebP, BMP or AVIF";
 const edgeLimit = 25000;
 const outputTooLarge = () => file && Math.max(originalPixels?.width || original.naturalWidth,
@@ -187,19 +182,10 @@ function updateControls() {
   }
   for (const range of form.querySelectorAll('input[type="range"]')) fillRange(range);
   formatDimensions();
-  const deblurring = tool === "deblur";
   const removing = tool === "background";
-  byId("upscale-deblur-options").hidden = !upscaleDeblur.checked;
-  byId("upscale-deblur-hint").textContent = upscaleBlurOrder() === "before"
-    ? "Recommended for a blurry source. Processes fewer pixels."
-    : "Deblurs the finished upscale. This can take longer.";
-  byId("deblur-input").hidden = !deblurring || !shown || !file;
-  byId("deblur-hint").textContent = blurModes[selectedBlur()][1];
   if (removing) run.textContent = busy === "background" ? "Removing background…" : shown?.cutoutUrl ? "Show cutout" : "Remove background";
-  else if (deblurring) run.textContent = busy === "deblur" ? "Deblurring…" : "Deblur " + (deblurAsset() ? "result" : "image");
-  else run.textContent = busy === "upscale" ? upscaleDeblur.checked ? "Upscale + deblur…" : "Upscaling…"
-    : (upscaleDeblur.checked ? "Upscale + deblur · " : "Upscale image · ") + factor + "×";
-  run.disabled = processing || previewLoading || (removing ? (!file && !shown) || shown?.cut : deblurring ? (!file && !deblurAsset())
+  else run.textContent = busy === "upscale" ? "Upscaling…" : "Upscale image · " + factor + "×";
+  run.disabled = processing || previewLoading || (removing ? (!file && !shown) || shown?.cut
     : !ready || !file || outputTooLarge() || (masked && !maskHasPaint));
   updateBgTools();
   for (const tab of toolTabs) tab.disabled = processing && !canLeaveCanvas();
@@ -216,14 +202,13 @@ function formatDimensions() {
   const rw = resultPixels?.width || result.naturalWidth;
   const rh = resultPixels?.height || result.naturalHeight;
   byId("source-detail").textContent = width + " × " + height + " px";
-  const deblurring = tool === "deblur";
   const factor = tool === "upscale" ? Number(selectedFactor()) : 1;
   const target = result.hidden ? width * factor + " × " + height * factor
     : rw + " × " + rh;
   byId("dimensions").textContent = !file && result.hidden ? width + " × " + height + " px"
     : width + " × " + height + " → " + target + " px";
   // The sidebar estimates the next operation. The canvas describes the displayed result.
-  const useOriginal = tool === "upscale" || result.hidden || (deblurring && !deblurAsset());
+  const useOriginal = tool === "upscale" || result.hidden;
   const outW = useOriginal ? width * (file ? factor : 1) : rw;
   const outH = useOriginal ? height * (file ? factor : 1) : rh;
   byId("target-size").textContent = "Output " + outW + " × " + outH;
@@ -485,7 +470,7 @@ async function chooseImage(selected) {
     setSourceImage(selected, url, image);
     setMaskEditing(tool === "upscale" && protect.checked);
     statusText.textContent = tool === "background" ? "Ready to remove background"
-      : tool === "deblur" ? "Ready to deblur" : ready ? "Ready to upscale" : "Waiting for the engine";
+      : ready ? "Ready to upscale" : "Waiting for the engine";
   } catch {
     if (current === selection) {
       byId("hud-top").hidden = false;
@@ -506,8 +491,6 @@ async function json(path, options) {
 async function checkEngine() {
   try {
     const info = await json("/status");
-    byId("int8-option").hidden = !info.int8;
-    if (info.ready && !info.int8) byId("use-int8").checked = false;
     if (tool === "upscale" && ready !== info.ready && file && !busy && !previewLoading && download.hidden) {
       statusText.textContent = info.ready ? "Ready to upscale" : "Waiting for the engine";
     }
@@ -602,24 +585,15 @@ form.addEventListener("submit", async (event) => {
     await removeBackground();
     return;
   }
-  if (tool === "deblur") {
-    await runDeblur();
-    return;
-  }
   if (!file || busy || previewLoading || !ready || outputTooLarge() || (protect.checked && !maskHasPaint)) return;
   const masked = protect.checked;
   const options = {
     factor: selectedFactor(), notes: notes.value,
-    checkpoint: byId("use-int8").checked ? "int8" : "bf16",
+    checkpoint: "bf16",
     creativity: Number((masked ? baseCreativity : creativity).value),
-    // Engine settings (precision, decode, tiling, attention) are fixed server-side at best quality.
     source_name: file.name,
     chroma_denoise: byId("chroma-denoise").checked,
   };
-  if (upscaleDeblur.checked) {
-    options.deblur_order = upscaleBlurOrder();
-    options.deblur_mode = upscaleBlurMode.value;
-  }
   if (masked) {
     options.creativity_protect = Number(protectCreativity.value);
     options.feather_px = Number(feather.value);
@@ -713,9 +687,7 @@ async function updateCanvasJob(job) {
       updateLoadingMessage(job.ahead ? `Waiting in queue · ${job.ahead} ahead` : "Waiting in queue…");
     } else {
       setUpscalePhase("running", Math.max(0, Date.now() - (job.started || job.created)));
-      updateLoadingMessage(job.deblur_order
-        ? `Upscale + deblur · ${job.deblur_order === "before" ? "before" : "after"}`
-        : `Upscaling at ${job.factor}×…`);
+      updateLoadingMessage(`Upscaling at ${job.factor}×…`);
     }
     return;
   }
@@ -730,7 +702,7 @@ async function updateCanvasJob(job) {
   for (const tab of toolTabs) tab.disabled = true;
   setUpscalePhase("complete");
   updateLoadingMessage("Loading result preview…");
-  const message = job.deblur_order ? "Upscale and deblur complete" : "Upscale complete";
+  const message = "Upscale complete";
   if (!file) {
     // On an old server, only a finished result has a source preview.
     releaseCanvas();
@@ -784,13 +756,8 @@ async function restoreJob(job) {
       currentAsset = undefined;
       markCurrent();
     }
-    if (["1", "2", "4"].includes(job.factor)) form.elements.factor.value = job.factor;
-    if (job.creativity != null) creativity.value = job.creativity;
+    restoreScaleSettings(job);
     byId("chroma-denoise").checked = Boolean(job.chroma_denoise);
-    byId("use-int8").checked = job.checkpoint === "int8";
-    upscaleDeblur.checked = Boolean(job.deblur_order);
-    form.elements["upscale-deblur-order"].value = job.deblur_order || "before";
-    upscaleBlurMode.value = job.deblur_mode || "auto";
     notes.value = job.notes || "";
     protect.checked = false;
     setMaskEditing(false);
@@ -1044,18 +1011,11 @@ async function openAsset(item, message, preferCut) {
     if (current !== selection) return;
     currentAsset = item.name;
     markCurrent();
-    if (item.kind === "upscale") {
-      byId("chroma-denoise").checked = Boolean(item.chroma_denoise);
-      upscaleDeblur.checked = Boolean(item.deblur_order);
-      const order = item.deblur_order === "after" ? "after" : "before";
-      form.querySelector(`input[name="upscale-deblur-order"][value="${order}"]`).checked = true;
-      upscaleBlurMode.value = Object.hasOwn(blurModes, item.deblur_mode) ? item.deblur_mode : "auto";
-    }
+    if (item.kind === "upscale") byId("chroma-denoise").checked = Boolean(item.chroma_denoise);
     if (source) {
       setSourceImage(source.file, source.display, source.image, source.pixels);
       uploadedImage = item.source;
-      if (item.factor) form.querySelector(`input[name="factor"][value="${item.factor}"]`).checked = true;
-      if (item.creativity != null && !protect.checked) creativity.value = String(item.creativity);
+      restoreScaleSettings(item, !protect.checked);
       notes.value = item.notes || "";
     } else {
       if (sourceUrl) URL.revokeObjectURL(sourceUrl);
@@ -1128,8 +1088,7 @@ const assetHistory = UI.historyPanel({fetchPage: offset => json("/library?offset
 form.addEventListener("change", savePrefs);
 for (const button of presets) button.addEventListener("click", savePrefs);
 
-if (["1", "2", "4"].includes(prefs.factor)) form.querySelector(`input[name="factor"][value="${prefs.factor}"]`).checked = true;
-if (/^[0-8]$/.test(prefs.creativity ?? "")) creativity.value = prefs.creativity;
+restoreScaleSettings(prefs);
 if (prefs.loupePower >= 1.5 && prefs.loupePower <= 24) loupePower = prefs.loupePower;
 updateControls();
 
@@ -1142,7 +1101,7 @@ function setShown(name, url, cutoutName, target, kind = "upscale") {
     cutoutUrl: cutoutName ? "/library/" + encodeURIComponent(cutoutName) : null};
   original.classList.remove("cutout");
   result.classList.remove("cutout");
-  const label = {background: "Keep", retouched: "Retouched", restored: "Restored", colorized: "Colorized", deblurred: "Deblurred", repaired: "Repaired"}[kind] || "Upscaled";
+  const label = {upscale: "Upscaled", background: "Keep", retouched: "Retouched", restored: "Restored", colorized: "Colorized", repaired: "Repaired"}[kind] || "Result";
   shown.label = label;
   byId("compare-labels").lastElementChild.textContent = label;
   result.alt = label + " image";
@@ -1293,38 +1252,6 @@ function selectTool(next, resume = true) {
   if (resume && next === "upscale" && selected && selected.image === uploadedImage) restoreJob(selected);
 }
 
-async function runDeblur() {
-  if (busy || previewLoading) return;
-  const asset = deblurAsset();
-  if (!asset && !file) return;
-  const mode = selectedBlur();
-  setBusy("deblur", asset || uploadedImage ? "Deblurring with DeMoE…" : "Uploading image…");
-  let item;
-  try {
-    let input;
-    if (asset) {
-      const base = asset.cut ? asset.cutoutUrl : asset.url;
-      input = {asset: decodeURIComponent(base.split("/").pop()), source_name: asset.name};
-    } else {
-      await ensureUploadedImage();
-      input = {image: uploadedImage, source_name: file.name};
-    }
-    updateLoadingMessage("Deblurring with DeMoE…");
-    item = await json("/deblur", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({...input, mode}),
-    });
-  } catch (error) {
-    statusText.textContent = error.message;
-  } finally {
-    setBusy();
-  }
-  if (!item) return;
-  const expert = blurModes[item.deblur_expert]?.[0];
-  await openAsset(item, mode === "auto" && expert ? "Deblurred · Auto chose " + expert : "Deblurred photo saved");
-  loadHistory(true, item.name);
-}
-
 for (const [index, tab] of toolTabs.entries()) {
   tab.addEventListener("click", () => selectTool(tab.dataset.tool));
   tab.addEventListener("keydown", event => {
@@ -1336,34 +1263,6 @@ for (const [index, tab] of toolTabs.entries()) {
     selectTool(next.dataset.tool);
   });
 }
-upscaleDeblur.addEventListener("change", updateControls);
-for (const order of form.querySelectorAll('input[name="upscale-deblur-order"]')) {
-  order.addEventListener("change", updateControls);
-}
-blurResult.addEventListener("change", updateControls);
-for (const mode of form.querySelectorAll('input[name="blur"]')) mode.addEventListener("change", updateControls);
-byId("deblur-example").addEventListener("click", async (event) => {
-  const button = event.currentTarget;
-  const mode = selectedBlur();
-  if (busy) return;
-  const current = beginPreview("Loading example…");
-  button.disabled = true;
-  try {
-    const response = await fetch("/deblur/examples/" + mode);
-    if (!response.ok) throw new Error(await response.text());
-    const image = await response.blob();
-    if (tool !== "deblur" || busy || selection !== current || selectedBlur() !== mode) return;
-    await chooseImage(new File([image], blurModes[mode][0] + " example.png", {type: "image/png"}));
-  } catch (error) {
-    if (selection === current) {
-      byId("hud-top").hidden = false;
-      statusText.textContent = error.message || "Could not load the example.";
-    }
-  } finally {
-    finishPreview(current);
-    button.disabled = Boolean(busy);
-  }
-});
 
 function recommendRestoration(image, url) {
   if (shown?.url !== url || !image.naturalWidth) return;
@@ -1396,9 +1295,7 @@ const photoZoomOut = byId("photo-zoom-out");
 const photoNative = byId("photo-zoom-native");
 const photoStatus = byId("photo-status");
 const photoSave = byId("photo-save");
-const photoAuto = byId("photo-auto");
 const photoClose = byId("photo-close");
-const photoRegions = byId("photo-regions");
 const photoProgress = byId("photo-progress");
 const photoProgressText = byId("photo-progress-text");
 const restoreModes = [...photoEditor.querySelectorAll('[name="restore-mode"]')];
@@ -1425,7 +1322,6 @@ function photoSetting(id, label, min, max, parent, colorOnly = false) {
   const change = (value, clampValue) => {
     if (!Number.isFinite(value) || (!clampValue && (value < min || value > max))) return;
     set(value);
-    photoRegions.checked = false;
     updatePhotoSettings();
     schedulePhotoPreview();
   };
@@ -1442,7 +1338,6 @@ function photoSetting(id, label, min, max, parent, colorOnly = false) {
   return {set, value: () => range.valueAsNumber};
 }
 
-const strength = photoSetting("photo-strength", "Auto retouch strength", 0, 100, byId("photo-auto-settings"));
 const restoreInputs = byId("photo-restoration-inputs");
 const color = photoSetting("photo-color", "Color intensity", 0, 150, restoreInputs, true);
 const cleanup = photoSetting("photo-cleanup", "Scan cleanup", 0, 100, restoreInputs);
@@ -1457,9 +1352,6 @@ const faceColor = photoSetting("photo-face-color", "Face color", 0, 100, adjustm
 
 function resetPhotoSettings() {
   for (const slider of sliders.values()) slider.set(0);
-  strength.set(0);
-  byId("photo-auto-settings").hidden = true;
-  photoRegions.checked = false;
   cleanup.set(45);
   color.set(100);
   faceColor.set(photoEdit.restoring ? 65 : 0);
@@ -1472,9 +1364,7 @@ function updatePhotoSettings() {
   for (const row of adjustments.querySelectorAll("[data-color-only]")) {
     row.hidden = monochrome || (photoEdit.restoring && color.value() === 0);
   }
-  byId("photo-after-label").textContent = photoEdit.restoring
-    ? monochrome ? "Restored" : "Colorized"
-    : photoRegions.checked ? "Adjustment regions" : "Retouched";
+  byId("photo-after-label").textContent = photoEdit.restoring ? monochrome ? "Restored" : "Colorized" : "Retouched";
 }
 
 function drawPhotoCanvas() {
@@ -1529,7 +1419,6 @@ function openPhotoEditor(restoring) {
   photoEdit = {asset: shown, restoring, base: cut ? shown.cutoutUrl : shown.url, split: 50, zoom: 1, panX: 0, panY: 0};
   byId("photo-title").textContent = restoring ? "Restore old photo" : "Retouch photo";
   byId("photo-before-label").textContent = shown.name.startsWith("Upscale_") && !cut ? "Upscaled" : "Before";
-  byId("retouch-settings").hidden = restoring;
   byId("restore-settings").hidden = !restoring;
   restoreModes[0].checked = true;
   resetPhotoSettings();
@@ -1542,13 +1431,12 @@ function openPhotoEditor(restoring) {
 }
 
 function requestPhoto(edit, preview, signal) {
-  const mode = edit.restoring ? restoreModes.find((radio) => radio.checked).value :
-    preview && photoRegions.checked ? "regions" : "retouch";
+  const mode = edit.restoring ? restoreModes.find((radio) => radio.checked).value : "retouch";
   const settings = Object.fromEntries([...sliders].map(([key, slider]) => [key, slider.value()]));
   return fetch(edit.asset.url + "/photo", {
     method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({mode, preview, settings, strength: strength.value(),
+    body: JSON.stringify({mode, preview, settings,
       face_color: faceColor.value(), cleanup: cleanup.value(), color_intensity: color.value(),
       base: decodeURIComponent(edit.base.split("/").pop())}),
     signal,
@@ -1626,14 +1514,6 @@ function lockPhotoEditor(value) {
   drawPhotoCanvas();
 }
 
-photoAuto.addEventListener("click", () => {
-  strength.set(100);
-  byId("photo-auto-settings").hidden = false;
-  photoRegions.checked = false;
-  updatePhotoSettings();
-  schedulePhotoPreview(0);
-});
-
 photoSave.addEventListener("click", async () => {
   clearPhotoPreviewRequest();
   lockPhotoEditor(true);
@@ -1667,10 +1547,6 @@ photoEditor.addEventListener("close", () => {
 photoClose.addEventListener("click", () => photoEditor.close());
 byId("photo-reset").addEventListener("click", () => {
   resetPhotoSettings();
-  schedulePhotoPreview(0);
-});
-photoRegions.addEventListener("change", () => {
-  updatePhotoSettings();
   schedulePhotoPreview(0);
 });
 for (const mode of restoreModes) mode.addEventListener("change", () => {

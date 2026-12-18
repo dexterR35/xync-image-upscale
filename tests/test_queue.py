@@ -34,7 +34,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.cancel = self.enterContext(patch.object(server, "cancel_prompt"))
         app = server.create_app()
         self.state = app[server.STATE] = {
-            "options": {"precision": ["bfloat16", "auto"], "attention": ["default"],
+            "options": {"attention": ["default"],
                         "decode": ["exact_stock_pixel_blend"], "timestep": ["auto"]},
             "thumbnails": asyncio.Semaphore(2), "photo_lock": asyncio.Lock(),
         }
@@ -99,6 +99,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queued["source_size"], [36, 24])
         self.assertEqual(queued["source_name"], "sample.png")
         self.assertEqual(queued["factor"], "2")
+        self.assertEqual(queued["checkpoint"], "bf16")
         self.assertEqual(queued["creativity"], 3)
         self.assertTrue(queued["chroma_denoise"])
         self.assertIsNone(queued["started"])

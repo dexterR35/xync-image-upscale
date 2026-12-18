@@ -85,12 +85,18 @@ namespace Xync
 
         static void Replace(string root, string staging, Action commit, params string[] paths)
         {
+            Simulate(root, staging, commit, paths);
+        }
+
+        static void Simulate(string root, string staging, Action commit, string[] paths,
+            Action<string> staged = null, Action replaced = null)
+        {
             using (var data = new MemoryStream())
             {
                 using (var output = new ZipArchive(data, ZipArchiveMode.Create, true))
                     foreach (string name in paths)
                         using (var writer = new StreamWriter(output.CreateEntry(name).Open())) writer.Write("new");
-                using (var zip = new ZipArchive(data, ZipArchiveMode.Read)) AppUpdate.Apply(root, staging, zip, commit);
+                using (var zip = new ZipArchive(data, ZipArchiveMode.Read)) AppUpdate.Apply(root, staging, zip, commit, staged, replaced);
             }
         }
 
@@ -122,6 +128,54 @@ namespace Xync
                     File.WriteAllText(path, "old");
                 }
                 string[] names = { "Xync Upscale.exe", "server.py", "web/queue.js" };
+                string log = Path.Combine(root, "update.log");
+                string exe = Path.Combine(app, "Xync Upscale.exe");
+                foreach (bool remove in new[] { true, false })
+                {
+                    Action<string> interrupt = delegate(string path) {
+                        if (remove) File.Delete(path);
+                        else File.WriteAllText(path, "bad"); // same size, different bytes
+                    };
+                    try
+                    {
+                        Simulate(root, staging, () => { throw new Exception("Committed invalid bytes"); },
+                            names, stage => interrupt(Path.Combine(stage, "2.new")));
+                        throw new Exception("Accepted damaged staging");
+                    }
+                    catch (AppUpdate.Interrupted ex)
+                    {
+                        Expect(ex.Message.Contains("Xync Upscale.exe") && ex.Message.Contains("did not replace") &&
+                            ex.Message.Contains(remove ? "missing" : "validation"), "diagnose staged file " + (remove ? "loss" : "corruption"));
+                    }
+                    ExpectRestored(root, "staging failure");
+                    try
+                    {
+                        Simulate(root, staging, () => { throw new Exception("Committed invalid bytes"); },
+                            names, null, () => interrupt(exe));
+                        throw new Exception("Accepted damaged installation");
+                    }
+                    catch (AppUpdate.Interrupted ex)
+                    {
+                        Expect(ex.Message.Contains("Checking installed files") && ex.Message.Contains("restored and verified"),
+                            "verify rollback after installed file " + (remove ? "loss" : "corruption"));
+                    }
+                    ExpectRestored(root, "installed file verification");
+                }
+                string text = File.ReadAllText(log);
+                Expect(text.Contains("2.new = Xync Upscale.exe (3 bytes, SHA-256") && !text.Contains(root),
+                    "log maps staging ID to original file and hash without private paths");
+                Expect(UpdateDiagnostics.FailureMessage(new System.ComponentModel.Win32Exception(225), "").Contains("security") &&
+                    UpdateDiagnostics.FailureMessage(new UnauthorizedAccessException("private"), "").Contains("denied") &&
+                    UpdateDiagnostics.FailureMessage(new Exception("secret"), "fallback") == "fallback", "safe error guidance");
+                using (File.Open(log, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    try { Replace(root, staging, () => { throw new IOException("Registration failed"); }, names); }
+                    catch (AppUpdate.Interrupted) { }
+                }
+                ExpectRestored(root, "an error with the log locked");
+                File.WriteAllText(log, new String('x', 524288));
+                UpdateDiagnostics.Log(root, "Fresh log");
+                Expect(new FileInfo(log).Length < 100, "bound log size");
                 // Simulate an executable still held by another process. The
                 // application code and new web asset have already been written.
                 using (File.Open(Path.Combine(app, "Xync Upscale.exe"), FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -146,7 +200,9 @@ namespace Xync
                     try { Replace(root, staging, delegate { }, path); throw new Exception("Unexpected package path accepted"); }
                     catch (IOException) { }
                 }
+                File.WriteAllText(Path.Combine(app, "deblur.py"), "local edits");
                 Replace(root, staging, delegate { }, names);
+                Expect(File.ReadAllText(Path.Combine(app, "deblur.py")) == "local edits", "preserve locally modified scripts");
                 Expect(names.All(path => File.ReadAllText(Path.Combine(app, path)) == "new"), "app-only install");
                 if (payload != null)
                 {
@@ -158,12 +214,33 @@ namespace Xync
                             installed.All(p => File.Exists(Path.Combine(app, p))), "complete application package and manifest");
                         string[] scripts = { "WebView.ps1", "Uninstall.ps1", "install.ps1", "install-hash.ps1", "install-avif.ps1" };
                         Expect(scripts.All(installed.Contains), "repair and uninstall scripts retained");
+                        Expect(new[] { "LICENSE", "SOURCE.txt", "docs/MODEL-LICENSES.md", "docs/THIRD-PARTY-NOTICES.md",
+                            "docs/PRIVACY.md", "docs/CODE-SIGNING.md", "comfy_nodes/xync_chroma/__init__.py" }.All(installed.Contains)
+                            && !installed.Any(p => p.Contains("deblur") || p.Contains("rsfnet")), "license notices and supported modules only");
                         Expect(AssemblyName.GetAssemblyName(Path.Combine(app, "Xync Upscale.exe")).Version.ToString(3) ==
                             UpdateProof.Current.ToString(), "desktop executable matches the tested version");
                     }
                 }
                 Expect(preserved.All(path => File.ReadAllText(Path.Combine(root, path)) == "old"), "models, runtime, media and preferences preserved");
                 Expect(!Directory.EnumerateFileSystemEntries(staging).Any(), "transaction cleanup");
+                File.WriteAllText(exe, "previous");
+                File.WriteAllText(Path.Combine(app, "server.py"), "previous");
+                string stagePath = null;
+                try
+                {
+                    Simulate(root, staging, () => {
+                        File.Delete(Path.Combine(stagePath, "2.bak"));
+                        File.WriteAllText(Path.Combine(stagePath, "0.bak"), "tampered");
+                        throw new IOException("Cannot register");
+                    }, names, dir => stagePath = dir);
+                    throw new Exception("Ignored missing backup");
+                }
+                catch (AppUpdate.Interrupted ex)
+                {
+                    Expect(ex.Message.Contains("Recovery is incomplete") && !ex.Message.Contains("restored") &&
+                        File.ReadAllText(exe) == "new" && File.ReadAllText(Path.Combine(app, "server.py")) == "new" &&
+                        File.Exists(Path.Combine(stagePath, "0.bak")), "never delete the installed EXE or claim recovery with invalid backups");
+                }
             }
             finally
             {

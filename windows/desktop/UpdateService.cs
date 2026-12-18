@@ -56,7 +56,7 @@ namespace Xync
 
         // Do not trust download URLs supplied by a release. Only GitHub's HTTPS
         // asset redirect may leave github.com, and no credentials are supplied.
-        static async Task<byte[]> Get(string url, int maxBytes, CancellationToken token)
+        static async Task<byte[]> Get(string url, int maxBytes, string installDir, CancellationToken token)
         {
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
             // Legacy .NET Framework executables can default to TLS 1.0 even on
@@ -81,6 +81,8 @@ namespace Xync
                             throw new InvalidDataException("Unexpected update redirect.");
                         continue;
                     }
+                    if (!response.IsSuccessStatusCode)
+                        UpdateDiagnostics.Log(installDir, "GitHub returned HTTP " + (int)response.StatusCode + ".");
                     response.EnsureSuccessStatusCode();
                     if (response.Content.Headers.ContentLength > maxBytes)
                         throw new InvalidDataException("Oversized update response.");
@@ -102,9 +104,9 @@ namespace Xync
             }
         }
 
-        internal static async Task<Version> Check(CancellationToken token)
+        internal static async Task<Version> Check(string installDir, CancellationToken token)
         {
-            byte[] json = await Get(Feed, MaxFeed, token).ConfigureAwait(false);
+            byte[] json = await Get(Feed, MaxFeed, installDir, token).ConfigureAwait(false);
             return Find(Encoding.UTF8.GetString(json), UpdateProof.Current);
         }
 
@@ -113,10 +115,14 @@ namespace Xync
             if (candidate <= UpdateProof.Current || UpdateProof.ParseTag("v" + candidate) == null)
                 throw new InvalidDataException("The update must be newer than the running app.");
             string url = "https://github.com/" + Repo + "/releases/download/v" + candidate + "/" + UpdateProof.Installer;
-            var sig = await Get(url + ".sig", UpdateProof.SignatureBytes, token).ConfigureAwait(false);
-            var bytes = await Get(url, UpdateProof.MaxBytes, token).ConfigureAwait(false);
+            UpdateDiagnostics.Log(installDir, "Downloading the signature for " + candidate + ".");
+            var sig = await Get(url + ".sig", UpdateProof.SignatureBytes, installDir, token).ConfigureAwait(false);
+            UpdateDiagnostics.Log(installDir, "Downloading the installer.");
+            var bytes = await Get(url, UpdateProof.MaxBytes, installDir, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
+            UpdateDiagnostics.Log(installDir, "Verifying the installer signature (" + bytes.Length + " bytes).");
             using (var key = UpdateProof.PublicKey()) UpdateProof.Verify(candidate, bytes, sig, key);
+            UpdateDiagnostics.Log(installDir, "Signature verified. Saving the update files.");
             string staging = UpdateProof.StagingRoot(installDir);
             string directory = Directory.CreateDirectory(Path.Combine(staging, Guid.NewGuid().ToString("N"))).FullName;
             UpdateProof.CheckDirectory(directory);
@@ -145,8 +151,9 @@ namespace Xync
 
         // The installer preflights its inputs and grabs the install mutex before
         // the app exits. A failed handoff must leave the app and queue usable.
-        internal static void Launch(string file, Version candidate, CancellationToken token)
+        internal static void Launch(string file, Version candidate, string installDir, CancellationToken token)
         {
+            UpdateDiagnostics.Log(installDir, "Rechecking the saved installer signature and version.");
             string signal = UpdateProof.Signal(Path.GetDirectoryName(file));
             using (var ready = new EventWaitHandle(false, EventResetMode.AutoReset, signal + "Ready"))
             using (var go = new EventWaitHandle(false, EventResetMode.AutoReset, signal + "Apply"))
@@ -156,8 +163,10 @@ namespace Xync
                 var info = new ProcessStartInfo(file, "--app-update=" + self.Id)
                     { UseShellExecute = false, WorkingDirectory = Environment.SystemDirectory };
                 token.ThrowIfCancellationRequested();
+                UpdateDiagnostics.Log(installDir, "Installer verified. Starting Xync Upscale Setup.");
                 using (var setup = Process.Start(info))
                 {
+                    UpdateDiagnostics.Log(installDir, "Waiting for Setup to finish its checks.");
                     for (int i = 0; i < 150 && !setup.HasExited; i++)
                     {
                         token.ThrowIfCancellationRequested();
@@ -166,8 +175,14 @@ namespace Xync
                         go.Set();
                         return;
                     }
+                    if (setup.HasExited)
+                    {
+                        UpdateDiagnostics.Log(installDir, "Setup exited before it was ready. Exit code " + setup.ExitCode + ".");
+                        throw new InvalidOperationException("Setup exited before it was ready.");
+                    }
                 }
-                throw new InvalidOperationException("Setup could not start. Close other installers and try again.");
+                UpdateDiagnostics.Log(installDir, "Setup did not signal readiness within 30 seconds.");
+                throw new TimeoutException("Setup did not finish its checks.");
             }
         }
     }

@@ -13,6 +13,7 @@ namespace Xync
         {
             bool quiet = Array.IndexOf(args, "--quiet") >= 0;
             bool updating = args.Length == 1 && args[0].StartsWith("--app-update=", StringComparison.Ordinal);
+            bool handedOff = false, installed = false;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try
@@ -23,10 +24,8 @@ namespace Xync
                     if (arg == "--video") job.Video = true;
                     else if (arg == "--cuda12") job.PreferCuda12 = true;
                     else if (arg == "--portable") job.Portable = true;
-                    else if (arg == "--int8") job.Int8 = true;
-                    else if (arg == "--retouch") job.Retouch = true;
-                    else if (arg == "--deblur") job.Deblur = true;
                     else if (arg == "--no-desktop") job.DesktopLink = false;
+                    else if (arg == "--no-update-check") job.CheckOnStartup = false;
                     else if (arg.StartsWith("--dir=")) job.Root = Path.GetFullPath(arg.Substring(6));
                     else if (arg.StartsWith("--source-comfy=")) job.SourceComfy = Path.GetFullPath(arg.Substring(15));
                     else if (arg.StartsWith("--source-runtime=")) job.SourceRuntime = Path.GetFullPath(arg.Substring(17));
@@ -41,7 +40,10 @@ namespace Xync
                     if (!first) throw new InvalidOperationException("Xync setup is already running.");
                     if (updating)
                     {
-                        AppUpdate.Run(Install.Existing, Int32.Parse(args[0].Substring("--app-update=".Length)));
+                        UpdateDiagnostics.Log(Install.Existing, "Setup " + UpdateProof.Current + " checking the installed app and update.");
+                        AppUpdate.Run(Install.Existing, Int32.Parse(args[0].Substring("--app-update=".Length)),
+                            delegate { handedOff = true; });
+                        installed = true;
                         launch = true;
                     }
                     else if (quiet)
@@ -66,7 +68,18 @@ namespace Xync
             }
             catch (Exception ex)
             {
-                if (quiet) Console.Error.WriteLine(ex);
+                if (updating)
+                {
+                    // Before the Apply signal the desktop owns the error dialog and can release the queue.
+                    string phase = installed ? "Restart" : handedOff ? "Installation" : "Setup preflight";
+                    string message = installed ? "The update was installed, but Xync could not restart. Check your security alerts before reopening Xync." :
+                        ex is AppUpdate.Interrupted ? ex.Message : UpdateDiagnostics.FailureMessage(ex,
+                        "Setup could not start the update. Close Xync and check the installation with Repair / update.");
+                    UpdateDiagnostics.Log(Install.Existing, phase + " failed (" + ex.GetType().Name +
+                        ", 0x" + ex.HResult.ToString("X8") + "). " + message);
+                    if (handedOff) UpdateDiagnostics.ShowError(Install.Existing, "Xync Upscale update", message);
+                }
+                else if (quiet) Console.Error.WriteLine(ex);
                 else MessageBox.Show(ex.Message, "Xync Upscale Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }

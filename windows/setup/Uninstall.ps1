@@ -20,7 +20,7 @@ try {
         throw 'The installation folder could not be verified.'
     }
     $owned = @("$root\ComfyUI_windows_portable","$root\profile","$app\.runtime","$app\.install",
-               "$app\__pycache__","$app\comfy_nodes\xync_deblur\__pycache__")
+               "$app\__pycache__","$app\comfy_nodes\xync_chroma\__pycache__")
     $files = foreach ($relative in Get-Content -LiteralPath "$root\package.txt") {
         $file = [IO.Path]::GetFullPath((Join-Path $app $relative))
         if (-not $file.StartsWith("$app\", [StringComparison]::OrdinalIgnoreCase) -or
@@ -51,13 +51,13 @@ try {
             [IO.Directory]::Delete($path,$true)
         }
     }
-    foreach ($file in $files + @("$app\desktop.log","$app\comfy.log","$app\analytics.jsonl","$root\setup.log")) {
+    foreach ($file in $files + @("$app\desktop.log","$app\comfy.log","$app\analytics.jsonl","$root\setup.log","$root\update.log")) {
         if ($file -ne $PSCommandPath -and [IO.File]::Exists($file)) { [IO.File]::Delete($file) }
     }
     Remove-Item -LiteralPath $key
     [IO.File]::Delete("$root\package.txt")
     [IO.File]::Delete($PSCommandPath)
-    foreach ($path in 'web','workflows','windows','comfy_nodes\xync_deblur','comfy_nodes','input','output','') {
+    foreach ($path in 'web','workflows','windows','docs\licenses','docs','comfy_nodes\xync_chroma','comfy_nodes','input','output','') {
         $dir = if ($path) { Join-Path $app $path } else { $app }
         if ([IO.Directory]::Exists($dir) -and -not [IO.Directory]::GetFileSystemEntries($dir).Length) { [IO.Directory]::Delete($dir) }
     }

@@ -124,14 +124,28 @@ class WorkspaceTests(unittest.TestCase):
         self.page.route("**/queue/test/source", lambda route: pending.append(route))
         self.page.goto("http://xync.test/")
         self.page.wait_for_selector("#canvas-progress")
-        self.page.click("#tool-deblur")
+        self.page.click("#tool-background")
         pending.pop().fulfill(content_type="image/png", body=self.png)
         self.page.wait_for_function("() => document.querySelector('#original').naturalWidth === 1")
         self.page.wait_for_selector("#run:enabled")
         self.assertTrue(self.page.is_hidden("#canvas-progress"))
-        self.assertEqual(self.page.get_attribute("#tool-deblur", "aria-selected"), "true")
+        self.assertEqual(self.page.get_attribute("#tool-background", "aria-selected"), "true")
         self.page.click("#tool-upscale")
         self.page.wait_for_selector("#cancel-run:enabled")
+
+    def test_retry_legacy_queue_item_uses_bf16(self):
+        self.jobs.append({"id": "old", "state": "failed", "created": 1, "image": "photo.png",
+                          "factor": "4", "creativity": 6, "checkpoint": "int8"})
+        self.page.route("**/status", lambda route: route.fulfill(json={"ready": True, "int8": True}))
+        self.page.route("**/jobs", lambda route: route.fulfill(json={"id": "retry"}))
+        self.page.goto("http://xync.test/")
+        self.page.click(".queue-open")
+        with self.page.expect_request("**/jobs") as submitted:
+            self.page.click("#run:enabled")
+        body = submitted.value.post_data_json
+        self.assertEqual(body["checkpoint"], "bf16")
+        self.assertEqual((body["image"], body["factor"], body["creativity"]), ("photo.png", "4", 6))
+        self.assertEqual(self.page.locator("#int8-option, #use-int8").count(), 0)
 
     def test_cancel_during_mask_upload_prevents_submission(self):
         pending = []
@@ -168,38 +182,54 @@ class WorkspaceTests(unittest.TestCase):
         self.page.click("#protect + .track")
         self.page.fill("#feather", "")
         self.assertFalse(self.page.eval_on_selector("#settings", "form => form.checkValidity()"))
-        for tab in ("deblur", "background"):
-            self.page.click("#tool-" + tab)
-            self.assertTrue(self.page.eval_on_selector("#settings", "form => form.checkValidity()"))
+        self.page.click("#tool-background")
+        self.assertTrue(self.page.eval_on_selector("#settings", "form => form.checkValidity()"))
+
+    def test_numeric_preferences_and_older_history_settings(self):
+        self.page.add_init_script('localStorage.setItem("xync.prefs", JSON.stringify({factor: 4, creativity: 0}))')
+        item = {"kind": "upscale", "source": "photo.png", "width": 2, "height": 2, "source_size": [1, 1]}
+        self.items = [{**item, "name": "old.png", "factor": 3, "creativity": -1},
+                      {**item, "name": "valid.png", "factor": 1, "creativity": 7}]
+        self.page.goto("http://xync.test/")
+        for name, factor, creativity in (("old.png", "4", "0"), ("valid.png", "1", "7")):
+            self.page.click(f'[data-name="{name}"]')
+            self.page.wait_for_selector(f'#result[src*="{name}"]')
+            self.assertEqual(self.page.input_value('input[name="factor"]:checked'), factor)
+            self.assertEqual(self.page.input_value("#creativity"), creativity)
+
+    def test_manual_photo_adjustment_preview_and_save(self):
+        self.items.append({"name": "sample.png", "kind": "upscale", "width": 1, "height": 1})
+        requests = []
+
+        def edit(route):
+            payload = route.request.post_data_json
+            requests.append(payload)
+            if payload["preview"]:
+                return route.fulfill(content_type="image/png", body=self.png)
+            item = {"name": "edited.png", "kind": "retouched", "width": 1, "height": 1}
+            self.items.insert(0, item)
+            return route.fulfill(json=item)
+
+        self.page.route("**/sample.png/photo", edit)
+        self.page.goto("http://xync.test/")
+        self.assertEqual(self.page.locator(".tool-tabs button").all_text_contents(), ["Upscale", "Remove background"])
+        self.page.click(".history-item")
+        self.page.click("#photo-retouch")
+        self.page.wait_for_selector("#photo-after")
+        self.page.fill('[aria-label="Exposure value"]', "25")
+        self.page.click("#photo-save:enabled")
+        self.page.wait_for_selector('[data-name="edited.png"]')
+        self.assertEqual([body["preview"] for body in requests[-2:]], [True, False])
+        for body in requests[-2:]:
+            self.assertEqual(body["mode"], "retouch")
+            self.assertEqual(body["settings"]["exposure"], 25)
+            self.assertEqual(set(body), {"mode", "preview", "settings", "face_color", "cleanup", "color_intensity", "base"})
 
     def test_model_download_denied(self):
         self.page.goto("http://xync.test/")
         self.page.click(".xync-models")
         self.page.wait_for_selector(".xync-models--error:enabled")
         self.assertIn("Only the server PC", self.page.get_attribute(".xync-models", "title"))
-
-    def test_mac_history_restores_unmasked_settings(self):
-        from mac import ui
-
-        def mac_asset(route):
-            name = urlsplit(route.request.url).path.removeprefix("/assets/")
-            mime = "text/css" if name.endswith(".css") else "application/javascript"
-            route.fulfill(content_type=mime, body=ui.asset(name))
-
-        self.page.route("**/assets/*", mac_asset)
-        self.page.route("http://xync.test/", lambda route: route.fulfill(content_type="text/html", body=ui.page()))
-        item = {"kind": "upscale", "source": "photo.png", "factor": "2", "source_size": [1, 1],
-                "width": 2, "height": 2}
-        self.items = [{**item, "name": "protected.png", "mask": "mask.png", "creativity": 6,
-                       "creativity_protect": 2, "feather_px": 24},
-                      {**item, "name": "plain.png", "creativity": 2}]
-        self.page.goto("http://xync.test/")
-        self.page.click('[data-name="protected.png"]')
-        self.page.wait_for_selector("#run:enabled")
-        self.assertTrue(self.page.is_checked("#protect"))
-        self.page.click('[data-name="plain.png"]')
-        self.page.wait_for_selector("#protect:not(:checked)", state="attached")
-        self.assertEqual(self.page.input_value("#creativity"), "2")
 
     def test_video_works_without_storage(self):
         self.page.add_init_script("""Object.defineProperty(window, "sessionStorage", {

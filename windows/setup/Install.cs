@@ -24,7 +24,8 @@ namespace Xync
         internal static readonly string Existing = Registry.GetValue(@"HKEY_CURRENT_USER\" + Key, "InstallLocation", null) as string;
         internal string Root = Existing ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Name);
         internal string SourceComfy, SourceRuntime;
-        internal bool Video, Int8, Retouch, Deblur, DesktopLink = true;
+        internal bool Video, DesktopLink = true;
+        internal bool CheckOnStartup = UpdateProof.AutomaticChecksEnabled();
         internal HardwareReport Pc;
         internal string Runtime { get { return PreferCuda12 ? "cu126" : Pc.Runtime; } }
         internal Action<string> Progress = delegate { };
@@ -32,7 +33,7 @@ namespace Xync
         string App { get { return Path.Combine(Root, "app"); } }
         string Engine { get { return Path.Combine(Root, "ComfyUI_windows_portable"); } }
         internal string LogPath { get { return Path.Combine(Root, "setup.log"); } }
-        internal int Capacity { get { return 18 + (Video ? 11 : 0) + (Int8 ? 4 : 0) + (Retouch || Deblur ? 1 : 0); } }
+        internal int Capacity { get { return 18 + (Video ? 11 : 0); } }
         static readonly string Shell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
         readonly object outputLock = new object();
         readonly Queue<string> recent = new Queue<string>();
@@ -49,8 +50,8 @@ namespace Xync
             if (Pc == null || !Pc.Compatible) throw new InvalidOperationException("CUDA preflight failed.");
             if (PreferCuda12 && Pc.Capability >= 100)
                 throw new InvalidOperationException("This GPU needs the current CUDA runtime. Omit --cuda12.");
-            if (Pc.Capability < 75 && (Video || Int8))
-                throw new InvalidOperationException("Select the standard image tools on GTX 10 series. INT8 and video require a newer GPU.");
+            if (Pc.Capability < 75 && Video)
+                throw new InvalidOperationException("Video requires a newer GPU. Kandinsky image upscaling requires BF16 support.");
             Root = Path.GetFullPath(Root).TrimEnd('\\');
             if (Existing != null && !Portable && !Existing.Equals(Root, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Uninstall the existing copy before changing the install location.");
@@ -148,9 +149,6 @@ namespace Xync
             if (SourceComfy != null) args += " -SourceComfyDir " + Quote(SourceComfy);
             if (SourceRuntime != null) args += " -SourceRuntimeDir " + Quote(SourceRuntime);
             if (Video) args += " -IncludeVideo";
-            if (Retouch) args += " -IncludeRSFNet";
-            if (Deblur) args += " -IncludeDeMoE";
-            args += Int8 ? " -IncludeInt8" : " -SkipInt8";
             RunScript("install.ps1", args, token);
             if (!File.Exists(Path.Combine(Engine, @"python_embeded\python.exe")) || !File.Exists(Exe))
                 throw new IOException("Runtime verification failed.");
@@ -204,6 +202,7 @@ namespace Xync
                     }
                     throw;
                 }
+                AppUpdate.RetireLegacyScripts(Root);
                 Message("== Xync Upscale is ready");
             }
         }
@@ -258,6 +257,7 @@ namespace Xync
                 key.SetValue("NoRepair", 1);
                 key.SetValue("UninstallString", Quote(Shell) +
                     " -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File " + Quote(Path.Combine(App, "Uninstall.ps1")));
+                key.SetValue(UpdateProof.AutomaticCheckValue, CheckOnStartup ? 1 : 0, RegistryValueKind.DWord);
             }
         }
 

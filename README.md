@@ -17,22 +17,20 @@
 
 ## Desktop downloads
 
-**[What's new in 1.0.4](https://github.com/dexterR35/xync-image-upscale/blob/v1.0.4/CHANGELOG.md)** · [Windows release and checksums](https://github.com/dexterR35/xync-image-upscale/releases/tag/v1.0.4) · [Mac beta and checksums](https://github.com/dexterR35/xync-image-upscale/releases/tag/mac-v1.0.4)
+**[Download the latest Windows installer](https://github.com/dexterR35/xync-image-upscale/releases/latest/download/Xync-Upscale-Setup-x64.exe)** · [Release notes and checksums](https://github.com/dexterR35/xync-image-upscale/releases/latest) · [Windows guide](windows/README.md)
 
-| Platform | Install | Updates |
-|---|---|---|
-| Windows 10 or 11 x64, supported NVIDIA GPU | [Windows installer](https://github.com/dexterR35/xync-image-upscale/releases/download/v1.0.4/Xync-Upscale-Setup-x64.exe) · [Windows guide](windows/README.md) | **Check for updates** at the bottom of the window |
-| Mac beta with Metal, macOS 13 or later | [Intel DMG](https://github.com/dexterR35/xync-image-upscale/releases/download/mac-v1.0.4/Xync-Upscale-Mac-1.0.4-Intel.dmg) · [Apple Silicon DMG](https://github.com/dexterR35/xync-image-upscale/releases/download/mac-v1.0.4/Xync-Upscale-Mac-1.0.4-AppleSilicon.dmg) · [Kandinsky Mac guide](mac/README.md) | **Xync Upscale → Check for Updates** |
+Xync runs on Windows 10 or 11 x64 with a supported NVIDIA GPU. Version 1.0.5 is [in development](CHANGELOG.md).
 
-On Windows 1.0.1, finish your jobs, quit Xync and choose **Repair / update** at the existing location. On Mac 1.0.1 or 1.0.2, replace the app in Applications from the matching DMG, then choose **Download models** once to install Kandinsky and the FLUX VAE. From Windows 1.0.2 and Mac 1.0.3 onward, choose **Update now** for future releases. The updater verifies the download and reuses compatible models.
+**Code signing status** — The Windows installer currently has no Authenticode signature. Signing through the [SignPath Foundation](https://signpath.org/) is planned and requires approval.
 
-[All releases](https://github.com/dexterR35/xync-image-upscale/releases) · [Publishing guide for maintainers](release/README.md)
+To update from 1.0.2 or later, select **Check for updates** at the bottom of the window, then **Update now**. On 1.0.1, finish your jobs, quit Xync and choose **Repair / update** at the existing location. The updater verifies the download and reuses compatible models.
+
+[Code signing policy](docs/CODE-SIGNING.md) · [Privacy policy](docs/PRIVACY.md) · [All releases](https://github.com/dexterR35/xync-image-upscale/releases) · [Publishing guide for maintainers](release/README.md)
 
 ## 👋 About
 
-- **Upscale** at 1×, 2× or 4× with Kandinsky ImageSR 2.0.
+- **Upscale** at 1×, 2× or 4× with Kandinsky ImageSR 2.0 BF16.
 - **Upscale video** at 2× or 4× with RelayVSR, or use the NVIDIA RTX preset for 10-bit HDR. [Video setup and models](#video-upscale-and-hdr)
-- **Deblur** with DeMoE as a standalone tool or as a stage before or after upscale.
 - **Restore and colorize** old photos with DDColor, with controls for scan cleanup, color intensity, and face color.
 - **Remove background** from an upload or a saved result. History keeps the original and the cutout together.
 - **Retouch and export** a saved photo. Compare it with the original at 1:1, then download a PNG, GPU-encoded AVIF, or WebP.
@@ -61,7 +59,7 @@ That's it. The rest of this page explains each step in more detail.
 | | Minimum | Better |
 |---|---|---|
 | **Computer** | Windows 10 or 11 | |
-| **Graphics card** | NVIDIA with 12 GB memory (e.g. RTX 3080 Ti) | NVIDIA with 16–24 GB (e.g. RTX 4090, 5060 Ti 16 GB) |
+| **Graphics card** | NVIDIA with BF16 support and 12 GB of VRAM (e.g. RTX 3080 Ti) | NVIDIA with 16–24 GB (e.g. RTX 4090, 5060 Ti 16 GB) |
 | **Memory (RAM)** | 16 GB | 32–64 GB for very large 4× images |
 | **Free disk space** | about 18 GB to install | plus room for your results |
 
@@ -83,9 +81,6 @@ The installer sets up ComfyUI next to the `upscale` folder and installs the mode
 | **av1gpu** | ~214 MB download | Encodes full-resolution AVIF files on the NVIDIA GPU |
 | **libvips and its Python bindings** | small | Generates History thumbnails and detail previews for large images |
 | **DDColor Tiny + YuNet** | ~122 MB | Colorization and face detection for the **Face color** adjustment |
-| **DeMoE + sample photos** *(optional)* | ~93 MB | Run `Install.bat -IncludeDeMoE` to enable Deblur |
-| **RSFNet** *(optional)* | ~65 MB | Run `Install.bat -IncludeRSFNet` to enable automatic retouching |
-| **Smaller INT8 model** *(optional)* | 4 GB | Offered on 12 GB cards as a backup if memory runs short |
 
 Good to know:
 
@@ -110,7 +105,7 @@ For example, a 1920 × 1080 clip at 30 fps becomes 3840 × 2160 at 30 fps with R
 ### Install video support
 
 1. Make `ffmpeg.exe` available on your Windows `PATH`. Run `ffmpeg -version` in a new PowerShell window to check.
-2. From the project folder, run `.\Install.bat -IncludeVideo -SkipInt8`. This installs the NVIDIA Video Effects extension and both RelayVSR model pairs. The image workspace uses the full Kandinsky BF16 checkpoint. The `-SkipInt8` flag skips the optional **image** fallback. RelayVSR uses its own INT8 video checkpoints.
+2. From the project folder, run `.\Install.bat -IncludeVideo`. This installs the NVIDIA Video Effects extension and both RelayVSR model pairs. The image workspace always uses the full Kandinsky BF16 checkpoint.
 3. Double-click `Restart Server.bat`, open **Video upscale**, and select a preset. Its description identifies any missing models, extension, or FFmpeg executable.
 
 ### Video models
@@ -145,23 +140,6 @@ Both pairs total about **10.6 GB**. The video workspace can also download missin
 ![Comparing a portrait before and after](docs/screenshots/compare-portraits.jpg)
 
 ![Black-and-white group photo before and after 4× upscaling](docs/screenshots/compare-group-photo.png)
-
----
-
-## 🧪 Tested PC
-
-**RTX 5060 Ti 16 GB · Ryzen 5 5600 · 64 GB RAM · Windows 10** · one test image (704 × 1024), all tests passed
-
-| Test | Input | Output | Time | Result |
-|---|---|---|---|---|
-| 1× enhance | 704 × 1024 | 704 × 1024 | 2 s | ✅ |
-| 2× upscale | 704 × 1024 | 1408 × 2048 | 10 s | ✅ |
-| 4× upscale | 704 × 1024 | 2816 × 4096 (12 MP) | 33 s | ✅ |
-| 4× upscale | 1036 × 1508 | 4144 × 6032 (25 MP) | 1 min 18 s | ✅ |
-| 4× upscale | 1709 × 2486 | 6836 × 9944 (68 MP) | 3 min 10 s | ✅ |
-| 4× maximum | 3406 × 4954 | 13624 × 19816 (270 MP) | ~12 min | ✅ |
-
-Graphics memory stayed under 13 GB in every test. Full report: [docs/BENCHMARK.md](docs/BENCHMARK.md).
 
 ---
 
@@ -221,6 +199,12 @@ Graphics memory stayed under 13 GB in every test. Full report: [docs/BENCHMARK.m
 
 ---
 
+## License
+
+Starting with 1.0.5, Xync's own source code is licensed under the [GNU General Public License version 3 only](LICENSE) (GPL-3.0-only). Commercial use is allowed. When distributing the program or modified builds, supply the corresponding source and preserve the license and notices. Xync comes without warranty.
+
+Third-party software, model weights and external assets retain their own terms. See [model licenses](docs/MODEL-LICENSES.md) and [third-party notices](docs/THIRD-PARTY-NOTICES.md). Releases through 1.0.4 predate this license.
+
 ## 📜 Credits
 
 ### Video models and effects
@@ -232,13 +216,11 @@ Graphics memory stayed under 13 GB in every test. Full report: [docs/BENCHMARK.m
 
 ### Image models
 
-- **[Kandinsky ImageSR 2.0](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0)** by Kandinsky Lab upscales images. NidAll provides the [BF16 and INT8 weights](https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI) (MIT).
+- **[Kandinsky ImageSR 2.0](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0)** by Kandinsky Lab upscales images. NidAll provides the [BF16 weights](https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI) (MIT).
 - **[FLUX.1 VAE](https://huggingface.co/black-forest-labs/FLUX.1-schnell)** by Black Forest Labs decodes the upscaled image. [Weights packaged by Comfy Org](https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged).
 - **[BiRefNet](https://huggingface.co/ZhengPeng7/BiRefNet)** by Peng Zheng and colleagues removes backgrounds. [Weights packaged by Comfy Org](https://huggingface.co/Comfy-Org/BiRefNet) (MIT).
 - **[DDColor Tiny](https://github.com/piddnad/DDColor)** by Xiaoyang Kang and colleagues colorizes photos. [ONNX conversion by ipsilondev](https://huggingface.co/ipsilondev/ddcolor-onnx).
 - **[YuNet](https://huggingface.co/opencv/face_detection_yunet)** by Wei Wu, Hanyang Peng and Shiqi Yu detects faces for the Face color adjustment. OpenCV Zoo provides the weights.
-- **[DeMoE](https://huggingface.co/Cidaut/DeMoE)** by Daniel Feijoo and colleagues at CIDAUT AI, POSTECH and the University of Würzburg powers optional deblurring.
-- **[RSFNet](https://github.com/Vicky0522/RSFNet)** by Wenqi Ouyang and colleagues powers optional automatic retouching. [Model weights](https://huggingface.co/Vicky0522/RSFNet-models).
 
 ### Processing tools
 

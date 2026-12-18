@@ -1,16 +1,11 @@
 name: Build, test and release Xync
 on:
   push:
-    branches: [codex/release-automation, codex/mac-metal-beta, codex/mac-kandinsky]
-    tags: ['v*', 'win-v*', 'mac-v*']
+    branches: [codex/release-automation]
+    tags: ['v*', 'win-v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      check_metal:
-        description: Run a full packaged Kandinsky upscale with 8.3 GB of models on Apple Silicon
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -25,21 +20,23 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.plan.outputs.version }}
-      windows: ${{ steps.plan.outputs.windows }}
-      mac: ${{ steps.plan.outputs.mac }}
+      signpath: ${{ steps.plan.outputs.signpath }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - run: node --test release/publish.test.mjs
       - id: plan
+        env:
+          XYNC_SIGNPATH: ${{ vars.XYNC_SIGNPATH }}
         run: node release/plan.mjs
 
   windows:
     needs: plan
-    if: needs.plan.outputs.windows == 'true'
     runs-on: windows-2025
     timeout-minutes: 18
+    outputs:
+      desktop-id: ${{ steps.desktop.outputs.artifact-id }}
     env:
       XYNC_VERSION: ${{ needs.plan.outputs.version }}
     steps:
@@ -67,6 +64,137 @@ jobs:
         run: |
           .\windows\setup\WebView.ps1
           .\windows\tests\queue\Test-Queue.ps1
+      - id: desktop
+        if: needs.plan.outputs.signpath == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: unsigned-desktop
+          path: .install/build/Xync Upscale.exe
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 2
+      - if: needs.plan.outputs.signpath == 'false'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows
+          path: |
+            dist/Xync-Upscale-Setup-x64.exe
+            dist/Xync-Upscale-Setup-x64.exe.sha256
+          if-no-files-found: error
+          retention-days: 10
+
+  # Only the two isolated signing jobs have access to the SignPath environment.
+  # Each request uses a single, named EXE from this workflow run.
+  sign-desktop:
+    needs: [plan, windows]
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.repository == 'dexterR35/xync-image-upscale' &&
+      vars.XYNC_SIGNPATH == 'required' && needs.plan.outputs.signpath == 'true'
+    environment: xync-signpath
+    runs-on: windows-2025
+    timeout-minutes: 75
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: desktop
+          github-artifact-id: ${{ needs.windows.outputs.desktop-id }}
+          parameters: |
+            version: "${{ needs.plan.outputs.version }}.0"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: signed-desktop
+          path: signed/Xync Upscale.exe
+          if-no-files-found: error
+          retention-days: 2
+
+  package-setup:
+    needs: [plan, sign-desktop]
+    if: needs.plan.outputs.signpath == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    outputs:
+      setup-id: ${{ steps.setup.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: unsigned-desktop
+          path: unsigned
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: signed-desktop
+          path: signed
+      - name: Verify the signed desktop and test the installer containing it
+        shell: powershell
+        env:
+          XYNC_VERSION: ${{ needs.plan.outputs.version }}
+          SIGNPATH_CERT_SHA256: ${{ vars.SIGNPATH_CERT_SHA256 }}
+        run: .\windows\build.ps1 -PackageOnly -SignedDesktop -Test
+      - id: setup
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: unsigned-setup
+          path: dist/Xync-Upscale-Setup-x64.exe
+          if-no-files-found: error
+          retention-days: 2
+
+  sign-setup:
+    needs: [plan, package-setup]
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.repository == 'dexterR35/xync-image-upscale' &&
+      vars.XYNC_SIGNPATH == 'required' && needs.plan.outputs.signpath == 'true'
+    environment: xync-signpath
+    runs-on: windows-2025
+    timeout-minutes: 75
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ needs.package-setup.outputs.setup-id }}
+          parameters: |
+            version: "${{ needs.plan.outputs.version }}.0"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: dist
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          path: source
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: unsigned-setup
+          path: unsigned
+      - name: Verify the signed installer and hash the final bytes
+        shell: powershell
+        env:
+          XYNC_VERSION: ${{ needs.plan.outputs.version }}
+          SIGNPATH_CERT_SHA256: ${{ vars.SIGNPATH_CERT_SHA256 }}
+        run: |
+          $name = 'Xync-Upscale-Setup-x64.exe'
+          .\source\release\signpath\Test-Authenticode.ps1 -Signed "dist\$name" -Original "unsigned\$name" -Version $env:XYNC_VERSION -CertificateSHA256 $env:SIGNPATH_CERT_SHA256
+          $hash = (Get-FileHash -LiteralPath "dist\$name").Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -LiteralPath "dist\$name.sha256" -Encoding ASCII
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows
@@ -76,59 +204,10 @@ jobs:
           if-no-files-found: error
           retention-days: 10
 
-  mac:
-    needs: plan
-    if: needs.plan.outputs.mac == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15-intel
-            cpu: x64
-          - runner: macos-15
-            cpu: arm64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    env:
-      XYNC_VERSION: ${{ needs.plan.outputs.version }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.12"
-          architecture: ${{ matrix.cpu }}
-      - run: "python -m pip install --only-binary=:all: -r mac/requirements.txt"
-      - name: Build and test the native Kandinsky DMG and model-free update
-        id: package
-        run: bash mac/build.sh
-      - name: Render a real image with the packaged Kandinsky engine on Metal
-        if: matrix.cpu == 'arm64' && (inputs.check_metal || github.ref == 'refs/heads/codex/mac-kandinsky')
-        env:
-          ENGINE: ${{ steps.package.outputs.engine }}
-        run: |
-          df -h .
-          sysctl hw.memsize
-          python -m mac.check_package "$ENGINE" "$RUNNER_TEMP/kandinsky-weights"
-      - name: Diagnostics
-        if: always()
-        run: tail -n 40 "$HOME/Library/Application Support/Xync Upscale for Mac/engine.log" || true
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: mac-${{ matrix.cpu }}
-          path: |
-            dist/mac/*.dmg
-            dist/mac/*.dmg.sha256
-            dist/mac/*.zip
-            dist/mac/*.zip.sha256
-          retention-days: 10
-          compression-level: 0
-          if-no-files-found: error
-
   preview:
-    needs: [plan, windows, mac]
-    if: github.event_name != 'push' || github.ref_type != 'tag'
+    needs: [plan, windows]
+    if: >-
+      success() && (github.event_name != 'push' || github.ref_type != 'tag')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -139,24 +218,21 @@ jobs:
         with:
           name: windows
           path: packages/windows
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          pattern: mac-*
-          merge-multiple: true
-          path: packages/mac
-      - name: Verify the two packages with a disposable signing key
+      - name: Verify the Windows package with a disposable signing key
         env:
           XYNC_VERSION: ${{ needs.plan.outputs.version }}
         run: node release/preview.mjs
 
   # No app build, test executable, or downloaded artifact runs in this privileged job.
   publish:
-    needs: [plan, windows, mac]
+    needs: [plan, windows, sign-setup]
     if: >-
       always() && !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
       github.repository == 'dexterR35/xync-image-upscale' && needs.plan.result == 'success' &&
-      (needs.windows.result == 'success' || needs.plan.outputs.windows == 'false') &&
-      (needs.mac.result == 'success' || needs.plan.outputs.mac == 'false')
+      needs.windows.result == 'success' &&
+      ((vars.XYNC_SIGNPATH == '' && needs.plan.outputs.signpath == 'false') ||
+       (vars.XYNC_SIGNPATH == 'required' && needs.plan.outputs.signpath == 'true' &&
+        needs.sign-setup.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     concurrency:
@@ -172,17 +248,10 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        if: needs.plan.outputs.windows == 'true'
         with:
           name: windows
           path: packages/windows
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        if: needs.plan.outputs.mac == 'true'
-        with:
-          pattern: mac-*
-          merge-multiple: true
-          path: packages/mac
-      - name: Verify build artifacts, sign updates and publish separate releases
+      - name: Verify the Windows installer, sign the update and publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           XYNC_UPDATE_SIGNING_KEY: ${{ secrets.XYNC_UPDATE_SIGNING_KEY }}

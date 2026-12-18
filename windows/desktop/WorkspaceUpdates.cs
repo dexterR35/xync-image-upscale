@@ -47,23 +47,44 @@ namespace Xync
             updateButton.Enabled = true;
         }
 
+        private static string LogUpdateFailure(string phase, Exception error, string fallback)
+        {
+            string message = UpdateDiagnostics.FailureMessage(error, fallback);
+            var native = error as System.ComponentModel.Win32Exception;
+            string code = native == null ? "0x" + error.HResult.ToString("X8") : "Win32 " + native.NativeErrorCode;
+            UpdateDiagnostics.Log(Program.InstallDir, phase + " failed (" + error.GetType().Name + ", " + code + "). " + message);
+            return message;
+        }
+
         private async void CheckUpdates(bool automatic)
         {
             updateBar.Visible = true;
+            if (automatic && !UpdateProof.AutomaticChecksEnabled())
+            {
+                ShowUpdateAction();
+                return;
+            }
             updateButton.Enabled = false;
             updateStatus.Text = automatic ? "" : "Checking GitHub…";
             try
             {
-                available = await UpdateService.Check(lifetime.Token);
+                UpdateDiagnostics.Log(Program.InstallDir, "Checking GitHub for updates to " + UpdateProof.Current + ".");
+                available = await UpdateService.Check(Program.InstallDir, lifetime.Token);
                 if (closing) return;
+                UpdateDiagnostics.Log(Program.InstallDir, available == null ? "No newer signed update found." :
+                    "Update " + available + " is available.");
                 updateStatus.Text = available == null ? (automatic ? "" : "You're up to date.") :
                     "Xync Upscale " + available + " is available.";
             }
             catch (Exception ex)
             {
                 if (closing) return;
-                Program.Log("Update check: " + ex.Message);
-                updateStatus.Text = automatic ? "" : "Could not check for updates. Check your connection and try again.";
+                string message = LogUpdateFailure("Update check", ex, "Could not reach GitHub. Check your connection and try again later.");
+                if (!automatic)
+                {
+                    updateStatus.Text = "Could not check for updates.";
+                    UpdateDiagnostics.ShowError(Program.InstallDir, "Check for updates", message);
+                }
             }
             finally { if (!IsDisposed) ShowUpdateAction(); }
         }
@@ -83,54 +104,73 @@ namespace Xync
             if (closing || !loaded || updateLocked) return;
             updateButton.Enabled = false;
             string file = null;
+            string failure = null;
             bool attempted = false;
             const string busy = "Finish your current jobs and downloads before updating.";
+            const string queue = "Could not check the queue. Restart Xync after your jobs finish and try again.";
+            string phase = "Queue check", advice = queue;
             var token = lifetime.Token;
             try
             {
+                UpdateDiagnostics.Log(Program.InstallDir, "Checking workspace and queue for update to " + available + ".");
                 if (!await WorkspaceIdle() || !await engine.UpdateState("status", token))
                 {
+                    UpdateDiagnostics.Log(Program.InstallDir, "Update deferred. Workspace or queue is not ready.");
                     if (!closing) updateStatus.Text = busy;
                     return;
                 }
                 if (closing || MessageBox.Show(this, "Install Xync Upscale " + available + " and restart?\n\n" +
                     "Your models, settings and History will stay in place. Save any unsaved edits before continuing.",
                     "Update Xync Upscale", MessageBoxButtons.YesNo, MessageBoxIcon.Information,
-                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                {
+                    UpdateDiagnostics.Log(Program.InstallDir, "Update cancelled.");
+                    return;
+                }
 
+                phase = "Download and verification";
+                advice = "Could not download or save the update. Check your connection and available disk space, then try again.";
                 updateStatus.Text = "Downloading and verifying the signed update…";
                 file = await UpdateService.Download(available, Program.InstallDir, token);
                 if (closing) return;
                 updateLocked = true;
                 view.Enabled = false;
+                phase = "Queue reservation";
+                advice = queue;
+                UpdateDiagnostics.Log(Program.InstallDir, "Update saved. Checking the workspace and reserving the queue.");
                 updateStatus.Text = "Checking the queue before restarting…";
                 if (!await WorkspaceIdle())
                 {
+                    UpdateDiagnostics.Log(Program.InstallDir, "Update deferred. Workspace is busy.");
                     updateStatus.Text = busy;
                     return;
                 }
                 attempted = true;
                 if (!await engine.UpdateState("prepare", token))
                 {
+                    UpdateDiagnostics.Log(Program.InstallDir, "Update deferred. Queue is not ready.");
                     updateStatus.Text = busy;
                     return;
                 }
+                phase = "Setup handoff";
+                advice = "Setup could not start the update. Close other Xync installers and try again. If this continues, run Repair / update in Xync Upscale Setup.";
                 updateStatus.Text = "Restarting Xync Upscale…";
-                await Task.Run(() => UpdateService.Launch(file, available, token));
+                await Task.Run(() => UpdateService.Launch(file, available, Program.InstallDir, token));
                 restartingForUpdate = true;
                 updateLocked = false;
+                UpdateDiagnostics.Log(Program.InstallDir, "Setup is ready. Closing Xync for the update.");
                 Close();
             }
             catch (Exception ex)
             {
                 if (closing) return;
-                Program.Log("Installing update: " + ex.Message);
-                updateStatus.Text = ex is InvalidDataException ? ex.Message : "Could not apply the update. Try again or check desktop.log.";
+                failure = LogUpdateFailure(phase, ex, advice);
+                updateStatus.Text = "Could not apply the update. See update.log for details.";
             }
-            finally { if (!restartingForUpdate) RestoreSession(attempted, file); }
+            finally { if (!restartingForUpdate) RestoreSession(attempted, file, failure); }
         }
 
-        private async void RestoreSession(bool attempted, string file)
+        private async void RestoreSession(bool attempted, string file, string failure)
         {
             if (attempted && !closing)
             {
@@ -138,16 +178,19 @@ namespace Xync
                 {
                     if (!await engine.UpdateState("release", CancellationToken.None))
                         throw new IOException("Engine did not confirm the update lock was released.");
+                    UpdateDiagnostics.Log(Program.InstallDir, "Queue released.");
                 }
                 catch (Exception ex)
                 {
-                    Program.Log("Releasing update lock: " + ex.Message);
-                    if (!closing) updateStatus.Text = "Please restart Xync to reconnect to the queue.";
+                    string message = LogUpdateFailure("Queue release", ex, "Please restart Xync to reconnect to the queue.");
+                    if (!closing) updateStatus.Text = message;
+                    failure = failure == null ? message : failure + "\n\n" + message;
                 }
             }
             if (!closing) { view.Enabled = true; ShowUpdateAction(); }
             updateLocked = false;
             UpdateService.Discard(file);
+            if (!closing && failure != null) UpdateDiagnostics.ShowError(Program.InstallDir, "Update Xync Upscale", failure);
         }
     }
 }
