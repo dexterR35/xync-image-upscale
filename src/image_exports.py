@@ -70,6 +70,12 @@ def encode(path, fmt, spec, mode):
     with TemporaryDirectory(prefix="upscale-export-") as directory:
         output = Path(directory) / ("result." + fmt)
         if fmt == "avif":
+            with PngImagePlugin.PngImageFile(path) as header:
+                profiled = "icc_profile" in header.info
+            if profiled:  # The encoder drops color profiles, so give it sRGB pixels.
+                converted = Path(directory) / "avif-source.png"
+                previews.save_srgb(path, converted)
+                path = converted
             return choose_encoding(partial(write_avif, path), output, spec["bytes"], mode)
         size = spec["width"], spec["height"]
         with PngImagePlugin.PngImageFile(path) as header:

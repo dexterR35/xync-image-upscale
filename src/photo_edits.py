@@ -33,7 +33,9 @@ def face_regions(path, modified, model_path):
         frame = cv2.cvtColor(np.asarray(sample.convert("RGB")), cv2.COLOR_RGB2BGR)
     if min(width, height) < 16:
         return ()
-    detector = cv2.FaceDetectorYN.create(str(model_path), "", (width, height), 0.65)
+    # OpenCV cannot open paths with letters such as Ș, so pass the model's bytes.
+    detector = cv2.FaceDetectorYN.create("onnx", np.fromfile(model_path, np.uint8), np.empty(0, np.uint8),
+                                         (width, height), 0.65)
     _, faces = detector.detect(frame)
     if faces is None:
         return ()

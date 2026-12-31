@@ -2,10 +2,10 @@
 ; The ID and mutex keep their original values so setup updates existing 2.0 installations.
 AppId=XyncStudioImage
 AppName=Xync Upscale
-AppVersion=2.0.0
+AppVersion=2.0.1
 AppPublisher=dexterR35
 AppPublisherURL=https://github.com/dexterR35/xync-image-upscale
-VersionInfoVersion=2.0.0
+VersionInfoVersion=2.0.1
 DefaultDirName={code:InstallFolder}
 DefaultGroupName=Xync Upscale
 UsePreviousGroup=no
@@ -16,6 +16,8 @@ ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 MinVersion=10.0
 WizardStyle=modern
+SetupIconFile=src\logo.ico
+WizardSmallImageFile=src\setup\logo-55.bmp,src\setup\logo-110.bmp,src\setup\logo-138.bmp
 OutputDir=dist
 OutputBaseFilename=Xync-Upscale-Setup-x64
 Compression=lzma2

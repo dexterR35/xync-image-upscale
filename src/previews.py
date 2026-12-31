@@ -34,6 +34,11 @@ def resize_for_webp(path, destination, size):
     image.pngsave(str(destination), compression=1)
 
 
+def save_srgb(path, destination):
+    image = pyvips.Image.new_from_file(str(path), access="sequential")
+    image.icc_transform("srgb", embedded=True).pngsave(str(destination), compression=1, keep="none")
+
+
 @lru_cache(maxsize=128)
 def thumbnail(path, modified):
     cached = THUMBNAILS / (path.name + ".webp")
@@ -43,7 +48,7 @@ def thumbnail(path, modified):
     except OSError:
         pass
     image = pyvips.Image.thumbnail(str(path), 256, height=256, size="down")
-    data = image.webpsave_buffer(Q=82, strip=True)
+    data = image.webpsave_buffer(Q=82, keep="icc")
     temporary = None
     try:
         THUMBNAILS.mkdir(exist_ok=True, parents=True)
@@ -82,7 +87,7 @@ def overview(path, modified):
         image = pyvips.Image.thumbnail(str(path), EDGE, height=EDGE, size="down")
     else:
         image = image.thumbnail_image(EDGE, height=EDGE, size="down")
-    return image.pngsave_buffer(compression=2, strip=True)
+    return image.pngsave_buffer(compression=2, keep="icc")
 
 
 def region(path, box, width=None):
@@ -98,4 +103,4 @@ def region(path, box, width=None):
     if scale < 1:
         image = image.resize(scale)
     # Fast, lossless compression: these crops are screen sized and replaced on every pan or zoom.
-    return image.pngsave_buffer(compression=1, strip=True)
+    return image.pngsave_buffer(compression=1, keep="icc")

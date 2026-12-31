@@ -20,7 +20,7 @@ try {
         if ((Get-FileHash build/inno.zip).Hash -ne '15F31F2524D9B62F7BB228FF60ED1437CDA566CADB7A9EB760E83D4CC24FBC9F') { throw 'Inno Setup checksum mismatch.' }
         Expand-Archive build/inno.zip $inno -Force
     }
-    & 'C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe' /nologo /target:winexe /platform:x64 '/out:src/Xync Upscale.exe' /reference:src/Microsoft.Web.WebView2.Core.dll /reference:src/Microsoft.Web.WebView2.WinForms.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll Studio.cs Hardware.cs
+    & 'C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe' /nologo /target:winexe /platform:x64 '/out:src/Xync Upscale.exe' /win32icon:src/logo.ico /resource:src/logo.ico,logo.ico /reference:src/Microsoft.Web.WebView2.Core.dll /reference:src/Microsoft.Web.WebView2.WinForms.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll Studio.cs Hardware.cs
     if ($LASTEXITCODE -ne 0) { throw 'Xync Upscale launcher compilation failed.' }
     & build/inno/tools/ISCC.exe /Qp Studio.iss
     if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed.' }

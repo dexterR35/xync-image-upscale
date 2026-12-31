@@ -132,8 +132,7 @@ input[type="range"]:disabled { opacity: .4; cursor: default }
 .top { min-height: 56px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 18px; border-bottom: 1px solid var(--line-soft); background: var(--bg-0) }
 .brand, .top-actions { display: flex; align-items: center; gap: 10px }
 .top-actions { flex-wrap: wrap }
-.logo { width: 30px; height: 30px; display: grid; place-items: center; border-radius: var(--radius); background: var(--purple); color: #fff }
-.logo svg { width: 16px; height: 16px; stroke: #fff; stroke-width: 2.8 }
+.logo { display: block; width: 32px; height: 32px }
 h1 { font-size: 15px; font-weight: 650; letter-spacing: -.02em }
 h1 em { font-style: normal; color: var(--purple-hi) }
 @keyframes pulse { 50% { opacity: .35 } }

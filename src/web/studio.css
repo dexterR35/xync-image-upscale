@@ -52,7 +52,8 @@
   .photo-panel { grid-column:2 }
 }
 #startup { position:fixed; inset:0; z-index:999; display:grid; justify-items:center; align-content:center; gap:18px; background:radial-gradient(ellipse at 50% 40%,#201a33,#0d0d13 55%) }
-.launch-mark { width:68px; height:68px; border-radius:20px; font:600 39px/68px "Segoe UI"; text-align:center; background:linear-gradient(130deg,#b89aff,#6336de); box-shadow:0 12px 50px #8045fa44 }
+.launch-mark { display:block; width:96px; height:96px; filter:drop-shadow(0 12px 32px #8045fa55) }
+.launch-tagline { display:flex; gap:18px; margin:-10px 0 4px; color:var(--violet); font-size:13px }
 #startup h1 { margin:0; font-size:26px; letter-spacing:-.7px }
 .launch-track { width:224px; background:#393347; border-radius:5px; overflow:hidden }
 .launch-track span { display:block; height:3px; width:45%; background:#bd9dff; animation:starting 1.25s ease-in-out infinite alternate }

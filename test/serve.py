@@ -5,7 +5,8 @@ from pathlib import Path
 import sys
 
 project = Path(__file__).resolve().parents[1]
-studio = project.parent / "Studio"
+# Set XYNC_APP when Xync Upscale is installed in another folder.
+studio = Path(os.environ.get("XYNC_APP") or Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Xync Upscale")
 libs = studio / "app" / ".runtime" / "preview-libs"
 sys.path[:0] = [str(project / "src"), str(libs)]
 dll = os.add_dll_directory(str(libs))

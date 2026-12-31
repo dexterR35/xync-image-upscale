@@ -1,3 +1,13 @@
+# Xync Upscale v2.0.1
+
+- **New logo** in the window, taskbar, shortcuts and installer.
+- **Accurate colors.** Results keep the photo's color profile, and AVIF exports convert it correctly.
+- **Phone photos.** JPEG files with a second embedded picture now open.
+- **Very large images.** Background removal accepts results above 179 megapixels.
+- **Install folders with letters such as Ș or ă** no longer stop face color correction.
+- **Less disk use.** Masks and unused uploads are removed automatically.
+- **Close warning.** Xync asks before closing while images are being processed.
+
 # Xync Upscale v2.0.0
 
 - **No ComfyUI.** Kandinsky ImageSR, the FLUX VAE and BiRefNet run directly in PyTorch.

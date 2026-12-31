@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="src/web/logo.png" width="112" alt="Xync Upscale logo">
+
 # Xync Upscale
 
 **Upscale, restore and cut out images on your Windows PC.**
@@ -41,7 +43,7 @@ Run `.\Build.ps1` in PowerShell. It downloads the embeddable Python and Inno Set
 
 `src/packages.json` pins every Python package and `src/models.json` pins every model.
 
-To run the interface tests, start an installed copy's server with `XYNC_INSTANCE=test` and `XYNC_PORT=17812`, then:
+The tests use an installed copy with its models. Set `XYNC_APP` if it is not in the default folder. Run `test/photos.py` and `test/serve.py` with the Python in its `runtime` folder. `serve.py` starts a server with temporary data for the interface tests:
 
 ```powershell
 npm ci --prefix test

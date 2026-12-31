@@ -1,7 +1,6 @@
 """Direct PyTorch inference for the folded NidAll BF16 ImageSR 2.0 weights."""
 import json
 import time
-from pathlib import Path
 
 import numpy as np
 import psutil
@@ -115,7 +114,7 @@ def blend_axis(start, end):
     return weights
 
 
-def upscale(image, settings, check):
+def upscale(image, settings, check, masks):
     factor = int(settings["factor"])
     tile = 1024 // factor
     stride = int(tile * (1 - settings["overlap"]))
@@ -145,7 +144,7 @@ def upscale(image, settings, check):
     creativity = settings["creativity"]
     mask = settings.get("mask")
     if mask:
-        mask = Image.open(Path(__file__).parent / "input" / mask).convert("L")
+        mask = Image.open(masks / mask).convert("L")
         mask = mask.resize((width * factor, height * factor), Image.Resampling.BILINEAR)
         mask = mask.filter(ImageFilter.GaussianBlur(settings["feather_px"]))
     with MODEL.open('rb') as stream:
@@ -204,14 +203,18 @@ def remove_background(image):
 @torch.inference_mode()
 def render(source, destination, job, check):
     check()
-    with Image.open(source) as opened:
+    # Uploads are size checked on arrival. Saved PNG results can exceed Pillow's safety limit.
+    with (PngImagePlugin.PngImageFile(source) if source.suffix == ".png" else Image.open(source)) as opened:
         original = ImageOps.exif_transpose(opened)
     rgb = original.convert("RGB")
     if job["kind"] == "cutout":
         image = remove_background(rgb)
         filename = f'{source.stem.rstrip("_")}_cutout_{time.time_ns()}_.png'
     else:
-        image = upscale(rgb, job["settings"], check)
+        image = upscale(rgb, job["settings"], check, source.parent)
+        # The pixels stay in the source color space, so the result needs the same profile.
+        if "icc_profile" in original.info:
+            image.info["icc_profile"] = original.info["icc_profile"]
         filename = f"Upscale_{time.time_ns()}_.png"
     if "A" in original.getbands() or "transparency" in original.info:
         alpha = original.convert("RGBA").getchannel("A").resize(image.size, Image.Resampling.LANCZOS)

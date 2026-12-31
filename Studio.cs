@@ -3,6 +3,7 @@ using System.IO;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -35,6 +36,7 @@ class Studio : Form {
 
     Studio() {
         Text = "Xync Upscale";
+        using (var icon = typeof(Studio).Assembly.GetManifestResourceStream("logo.ico")) Icon = new System.Drawing.Icon(icon);
         Width = 1440;
         Height = 940;
         MinimumSize = new System.Drawing.Size(900, 640);
@@ -45,10 +47,19 @@ class Studio : Form {
         var splash = new Label { Text = "Xync Upscale\r\n\r\nStarting image tools…", Dock = DockStyle.Fill,
             TextAlign = System.Drawing.ContentAlignment.MiddleCenter, ForeColor = System.Drawing.Color.White,
             Font = new System.Drawing.Font("Segoe UI", 16) };
+        // Same place and size as the logo on the page's own startup screen.
+        var logo = new System.Drawing.Icon(Icon, 256, 256).ToBitmap();
+        splash.Paint += (o, e) => {
+            int size = (int)e.Graphics.DpiY;
+            e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            e.Graphics.DrawImage(logo, (splash.Width - size) / 2, splash.Height / 2 - size * 7 / 4, size, size);
+        };
+        splash.Disposed += (o, e) => logo.Dispose();
         Controls.Add(splash);
         splash.BringToFront();
         browser.NavigationCompleted += (o, e) => { if (!splash.IsDisposed) splash.Dispose(); };
         Shown += Start;
+        FormClosing += ConfirmClose;
         FormClosed += Stop;
     }
 
@@ -103,6 +114,29 @@ class Studio : Form {
         } catch (Exception error) {
             if (!IsDisposed) { MessageBox.Show(error.Message, Text); Close(); }
         }
+    }
+
+    void ConfirmClose(object sender, FormClosingEventArgs args) {
+        if (args.CloseReason != CloseReason.UserClosing) return;
+        int active = ActiveJobs();
+        if (active == 0) return;
+        string jobs = active == 1 ? "1 image is" : active + " images are";
+        args.Cancel = MessageBox.Show(this, jobs + " still being processed. Closing Xync Upscale cancels the work.\r\n\r\nClose anyway?",
+            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
+    }
+
+    int ActiveJobs() {
+        if (url == null || worker == null || worker.HasExited) return 0;
+        try {
+            var request = WebRequest.Create(url + "/status");
+            request.Proxy = null;
+            request.Timeout = 1500;
+            using (var response = request.GetResponse())
+            using (var reader = new StreamReader(response.GetResponseStream())) {
+                var match = Regex.Match(reader.ReadToEnd(), "\"active\": (\\d+)");
+                return match.Success ? int.Parse(match.Groups[1].Value) : 0;
+            }
+        } catch (WebException) { return 0; }
     }
 
     void Stop(object sender, FormClosedEventArgs args) {

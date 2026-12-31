@@ -1,5 +1,5 @@
 import asyncio
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 import io
 import json
@@ -89,15 +89,21 @@ async def secure_response(request, response):
 
 async def status(request):
     state = request.app[STATE]
+    # The desktop window asks before closing while images are queued or running.
+    active = sum(item.active for item in state.get("image_queue", {}).values())
+
+    def reply(**data):
+        return web.json_response({**data, "active": active})
+
     missing = MODEL_HUB.missing()
     error = state.get("gpu_error")
     if error:
-        return web.json_response({"ready": False, "error": True, "message": error})
+        return reply(ready=False, error=True, message=error)
     if not state.get("gpu"):
-        return web.json_response({"ready": False, "message": "Checking NVIDIA GPU and image libraries…"})
+        return reply(ready=False, message="Checking NVIDIA GPU and image libraries…")
     if missing:
-        return web.json_response({"ready": False, "models": True, "message": "Download the image models to get started."})
-    return web.json_response({"ready": True, "message": "Ready"})
+        return reply(ready=False, models=True, message="Download the image models to get started.")
+    return reply(ready=True, message="Ready")
 
 
 async def probe_gpu(state):
@@ -114,9 +120,11 @@ def store_upload(data):
         with Image.open(io.BytesIO(data), formats=list(FORMATS)) as image:
             if max(image.size) >= MAX_EDGE:
                 raise web.HTTPBadRequest(text="Reduce the image to under 25,000 pixels on each side before uploading.")
-            if getattr(image, "is_animated", False):
+            # Phones store a depth map or second photo after the main JPEG. Pillow calls that MPO.
+            fmt = "JPEG" if image.format == "MPO" else image.format
+            if image.format != "MPO" and getattr(image, "is_animated", False):
                 raise web.HTTPBadRequest(text="Choose a still image.")
-            suffix = FORMATS[image.format]
+            suffix = FORMATS[fmt]
             image.load()
             # PNG orientation can follow the image data, beyond the header
             # used for queue dimensions, previews and mask validation.
@@ -450,6 +458,8 @@ def enqueue(request, prompt, source, client=None, **details):
     }, source)
     item = records[prompt_id]
     item.data["ahead"] = sum(other.active for other in records.values()) - 1
+    if mask := prompt.get("settings", {}).get("mask"):
+        state["masks"][mask] += 1
     task = asyncio.create_task(run_image(request, item, prompt))
     state["tasks"].add(task)
     task.add_done_callback(state["tasks"].discard)
@@ -487,6 +497,7 @@ async def run_image(request, item, job):
     path = None
     async with state["gpu_lock"]:
         if not item.active:
+            remove_mask(state, job)
             return
         try:
             check()
@@ -505,6 +516,45 @@ async def run_image(request, item, job):
         data["cancel_requested"] = False
         track_finish(request, data["id"], data["state"], data, output=path)
         refresh_positions(state)
+        remove_mask(state, job)
+
+
+def remove_mask(state, job):
+    """Each upscale uploads its own mask, so delete it with the job unless another job shares it."""
+    mask = job.get("settings", {}).get("mask")
+    masks = state["masks"]
+    if mask:
+        masks[mask] -= 1
+        if not masks[mask]:
+            del masks[mask]
+            try:
+                (INPUT / mask).unlink(missing_ok=True)
+            except OSError:
+                pass  # The next start removes it.
+
+
+def remove_leftovers(uploads):
+    """Delete masks and uploads from earlier sessions that no saved result uses."""
+    if not uploads:
+        return
+    used = set()
+    for path in OUTPUT.glob("*.png"):
+        try:
+            with PngImagePlugin.PngImageFile(path) as image:
+                for key in ("prompt", "upscale_studio"):
+                    used.update(match[0] for match in INPUT_NAME.finditer(str(image.info.get(key, ""))))
+        except FileNotFoundError:
+            continue
+        except (OSError, SyntaxError, ValueError):
+            logging.warning("Kept unused uploads because %s could not be read.", path.name)
+            return
+    for path in uploads:
+        if path.name not in used:
+            try:
+                path.unlink(missing_ok=True)
+                (previews.THUMBNAILS / (path.name + ".webp")).unlink(missing_ok=True)
+            except OSError:
+                pass  # Try again at the next start.
 
 
 def refresh_positions(state):
@@ -1123,11 +1173,15 @@ async def run():
     logging.basicConfig(filename=ROOT / "engine.log", level=logging.WARNING)
     app = create_app()
     state = app[STATE] = {"thumbnails": asyncio.Semaphore(2), "photo_lock": asyncio.Lock(),
-                          "stop": asyncio.Event(), "tasks": set(), "gpu_lock": asyncio.Lock()}
+                          "stop": asyncio.Event(), "tasks": set(), "gpu_lock": asyncio.Lock(), "masks": Counter()}
+    # List the files before accepting uploads, so this session's images are never removed.
+    uploads = [path for path in INPUT.iterdir() if INPUT_NAME.fullmatch(path.name) or MASK_NAME.fullmatch(path.name)]
     runner = web.AppRunner(app)
     await runner.setup()
     try:
         await web.TCPSite(runner, "127.0.0.1", PORT).start()
+        cleanup = asyncio.create_task(asyncio.to_thread(remove_leftovers, uploads))
+        state["tasks"].add(cleanup)
         await probe_gpu(state)
         if os.environ.get("XYNC_PARENT"):
             import psutil
