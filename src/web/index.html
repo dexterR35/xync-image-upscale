@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Xync Upscale</title>
+  <link rel="stylesheet" href="/assets/style.css?v=19">
+  <script defer src="/assets/components.js?v=17"></script>
+  <script defer src="/assets/models.js"></script>
+  <script defer src="/assets/workbench.js?v=2"></script>
+  <script defer src="/assets/queue.js"></script>
+<script defer src="/assets/studio.js?v=23"></script>
+  <script defer src="/assets/analytics.js?v=9"></script>
+
+  <link rel="stylesheet" href="/assets/studio.css">
+</head>
+<body>
+  <div id="startup" role="status">
+    <div class="launch-mark">X</div>
+    <h1>Xync Upscale</h1>
+    <div class="launch-track"><span></span></div>
+    <p id="startup-message">Starting image tools…</p>
+  </div>
+  <header class="top" inert>
+    <div class="brand">
+      <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></span>
+      <h1>Xync<em> Upscale</em></h1>
+    </div>
+<nav class="tool-tabs" role="tablist" aria-label="Image tools">
+      <button type="button" role="tab" data-tool="upscale" id="tool-upscale" aria-selected="true" aria-controls="tool-workspace">Upscale</button>
+      <button type="button" role="tab" data-tool="background" id="tool-background" aria-selected="false" tabindex="-1" aria-controls="tool-workspace">Remove background</button>
+    </nav>
+
+    <div class="top-actions">
+
+<button type="button" id="analytics-open" class="btn btn--ghost"><i data-icon="chart"></i>Analytics</button>
+
+      <button type="button" id="history-toggle" class="btn btn--ghost" aria-pressed="true" aria-controls="history">
+        <i data-icon="grid"></i>
+        History
+      </button>
+    </div>
+  </header>
+  <main class="workbench" inert id="tool-workspace" role="tabpanel" aria-labelledby="tool-upscale">
+    <div class="settings">
+      <section id="image-queue" aria-labelledby="queue-title" hidden>
+        <div class="queue-head">
+          <h2 id="queue-title">Image queue</h2>
+          <span id="queue-count" role="status"></span>
+          <button type="button" class="btn btn--ghost" id="queue-new" hidden><i data-icon="plus"></i>New image</button>
+          <button type="button" class="btn btn--ghost btn--icon" id="queue-refresh" aria-label="Refresh queue" title="Refresh queue"><i data-icon="refresh"></i></button>
+        </div>
+        <p id="queue-notice" role="status"></p>
+        <ul id="queue-list"></ul>
+        <div id="batch-exports"></div>
+      </section>
+    <form id="settings" aria-labelledby="settings-title">
+      <h2 id="settings-title" class="visually-hidden">Settings</h2>
+      <div class="fields">
+        <section class="source-block">
+          <div class="source-heading"><h2>Images</h2><span id="source-count" aria-live="polite">Up to 10</span></div>
+          <input class="visually-hidden" type="file" id="media-file" accept=".png,.jpg,.jpeg,.webp,.bmp,.avif" multiple disabled>
+          <label class="source-button" id="add-images" for="media-file">
+            <i data-icon="plus"></i> Add images
+          </label>
+          <div id="source-current" hidden>
+            <span class="source-thumb" id="source-thumb"></span>
+            <span><strong id="file-name"></strong><small id="source-detail"></small></span>
+            <button type="button" class="btn btn--ghost btn--icon" id="clear-images" title="Clear images" aria-label="Clear images"><i data-icon="x"></i></button>
+          </div>
+          <div id="batch-files"></div>
+          <p id="source-error" role="alert"></p>
+        </section>
+
+<fieldset class="card" data-tool-panel="upscale">
+          <legend class="card-title">Scale</legend>
+          <div class="segments">
+            <label><input type="radio" name="factor" value="1"><span><b>1×</b><small>Enhance</small></span></label>
+            <label><input type="radio" name="factor" value="2" checked><span><b>2×</b><small>Upscale</small></span></label>
+            <label><input type="radio" name="factor" value="4"><span><b>4×</b><small>Print</small></span></label>
+          </div>
+          <p id="scale-note" class="hint">Double the image dimensions.</p>
+        </fieldset>
+
+        <section class="card" data-tool-panel="upscale">
+          <div class="card-title">Creativity</div>
+          <div class="quality-presets" role="group" aria-label="Creativity presets">
+            <button type="button" data-creativity="2"><i aria-hidden="true">◎</i><span>Faithful</span></button>
+            <button type="button" data-creativity="4"><i aria-hidden="true">◐</i><span>Balanced</span></button>
+            <button type="button" data-creativity="6"><i aria-hidden="true">✦</i><span>Texture</span></button>
+          </div>
+          <div id="standard-creativity" class="slider-row">
+            <label for="creativity">Creativity <output for="creativity">4</output></label>
+            <input type="range" id="creativity" min="0" max="8" value="4" step="1">
+          </div>
+          <div id="masked-creativity" class="slider-row" hidden>
+            <label for="creativity-base">Outside mask <output for="creativity-base">6</output></label>
+            <input type="range" id="creativity-base" min="0" max="8" value="6" step="1">
+            <label for="creativity-protect">Inside mask <output for="creativity-protect">2</output></label>
+            <input type="range" id="creativity-protect" min="0" max="8" value="2" step="1">
+          </div>
+        </section>
+
+        <section class="card mask-settings" data-tool-panel="upscale">
+          <label class="switch"><input type="checkbox" id="protect"><span class="track" aria-hidden="true"></span><span>Protect details</span></label>
+          <div id="mask-settings" hidden>
+            <button type="button" id="edit-mask" aria-pressed="false" disabled>Paint mask</button>
+            <p id="mask-note" class="hint">Paint areas such as faces, lettering or logos.</p>
+            <label for="feather" class="row-label">Feather <span>output px</span></label>
+            <input type="number" id="feather" min="0" max="128" step="1" value="24" required>
+          </div>
+        </section>
+
+        <section class="card" data-tool-panel="upscale">
+          <label class="switch"><input type="checkbox" id="chroma-denoise"><span class="track" aria-hidden="true"></span><span>Reduce color noise</span></label>
+          <p class="hint">Lightly clean colored speckles before upscaling.</p>
+        </section>
+
+        <section class="card" data-tool-panel="upscale">
+          <label for="notes" class="row-label">Notes <span>Optional</span></label>
+          <textarea id="notes" rows="3" maxlength="1000" placeholder="Add a note for this upscale…" aria-describedby="notes-help"></textarea>
+          <p id="notes-help" class="hint">Included in each PNG.</p>
+        </section>
+
+        <section class="card" data-tool-panel="background" hidden>
+          <div class="card-title">Background</div>
+          <p class="hint">Choose a source image or a History result. Keep and Removed are saved together in History.</p>
+        </section>
+
+      </div>
+      <div class="submit">
+        <div class="submit-meta"><span id="target-size">—</span><span id="run-estimate"></span></div>
+        <button class="primary" type="submit" id="run" disabled>Upscale image</button>
+      </div>
+    </form>
+    </div>
+
+    <section class="preview" aria-labelledby="preview-title">
+      <h2 id="preview-title" class="visually-hidden">Preview</h2>
+      <div id="dropzone">
+        <label id="placeholder" for="media-file">
+          <span class="drop-icon" aria-hidden="true"><i data-icon="upload"></i></span>
+          <strong>Drop images here</strong>
+          <small id="browse-hint">Choose up to 10 images · Under 30 MB each</small><span class="btn btn--accent">Browse images</span>
+        </label>
+        <div id="stage" hidden>
+<img id="original" alt="Original image" draggable="false">
+          <div class="detail-layer" id="original-detail" aria-hidden="true"></div>
+          <img id="result" alt="Upscaled image" draggable="false" hidden>
+          <div class="detail-layer" id="result-detail" aria-hidden="true"></div>
+          <canvas id="mask-canvas" aria-hidden="true" hidden></canvas>
+          <div id="tile-grid" aria-hidden="true"></div>
+
+        </div>
+        <div id="divider" aria-hidden="true" hidden><span><i data-icon="arrows"></i></span></div>
+        <div id="compare-labels" aria-hidden="true" hidden><span>Original</span><span>Upscaled</span></div>
+<div id="loupe" aria-hidden="true" hidden><span id="loupe-label"></span></div>
+
+
+        <div class="hud hud-top" id="hud-top" hidden>
+          <div class="chips">
+            <span class="chip" id="dimensions">No image selected</span>
+            <p id="status" class="chip status" role="status"></p>
+          </div>
+<details id="export-menu" hidden>
+            <summary class="btn btn--outline"><i data-icon="download"></i>Download</summary>
+            <div class="export-panel">
+              <label id="export-version-label" for="export-version" hidden>Background version</label>
+              <select id="export-version" hidden><option value="keep">Keep background</option><option value="removed">Removed background</option></select>
+              <a id="download" class="btn btn--outline" hidden>Original PNG</a>
+              <label for="export-mode">Compressed export</label>
+              <select id="export-mode">
+                <option value="adaptive">Fit size target</option>
+                <option value="quality">High quality · flexible size</option>
+              </select>
+              <button type="button" data-export="avif" disabled>Download AVIF</button>
+              <button type="button" data-export="webp" disabled>Download WebP</button>
+              <span id="export-status" role="status"></span>
+            </div>
+          </details>
+
+        </div>
+
+        <div id="canvas-progress" class="loading-overlay" hidden>
+          <div class="loading-card">
+            <span id="canvas-spinner" class="loading-spinner" aria-hidden="true"></span>
+            <div id="render-ring" class="ring" role="progressbar" aria-label="Upscale progress"
+              aria-valuenow="0" title="Estimated upscale progress" hidden>
+              <svg viewBox="0 0 100 100" aria-hidden="true">
+                <defs><linearGradient id="ring-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7c4dff"/><stop offset="1" stop-color="#b79bff"/></linearGradient></defs>
+                <circle cx="50" cy="50" r="44" class="ring-bg"/>
+                <circle cx="50" cy="50" r="44" pathLength="100" id="ring-fg"/>
+              </svg>
+              <strong id="render-percent" aria-hidden="true">0%</strong>
+            </div>
+            <span id="render-stage" role="status"></span>
+            <span id="render-time" class="render-time" hidden></span>
+            <div id="render-progress-bar" class="render-progress-bar" aria-hidden="true" hidden></div>
+            <button type="button" id="cancel-run" class="btn cancel-run" hidden>
+              <i data-icon="x"></i>Cancel
+            </button>
+          </div>
+        </div>
+
+        <div class="hud hud-bottom" id="zoom-tools" hidden>
+<div id="mask-tools" class="pill mask-tools" role="group" aria-label="Mask editing" hidden>
+            <button type="button" id="mask-brush" aria-pressed="true">Brush</button>
+            <button type="button" id="mask-eraser" aria-pressed="false">Erase</button>
+            <label for="brush-size">Size</label>
+            <input id="brush-size" type="range" min="1" max="160" value="30" aria-label="Brush size">
+            <button type="button" id="clear-mask">Clear</button>
+            <button type="button" id="finish-mask" class="btn btn--accent">Done</button>
+          </div>
+          <div id="bg-tools" class="pill bg-tools" hidden>
+            <button type="button" id="bg-remove" title="Remove the background with BiRefNet">
+              <i data-icon="scissors"></i>
+              <span>Remove background</span>
+            </button>
+            <div id="bg-toggle" class="bg-toggle" role="group" aria-label="Background" hidden>
+              <span class="bg-label">Background</span>
+              <button type="button" id="bg-keep" aria-pressed="true">Keep</button>
+              <button type="button" id="bg-cut" aria-pressed="false">Removed</button>
+            </div>
+          </div>
+          <div id="photo-tools" class="pill photo-tools" role="group" aria-label="Photo edits" hidden>
+            <button type="button" id="photo-restore">Colorize</button>
+            <button type="button" id="photo-retouch">Edit image</button>
+          </div>
+
+          <div class="pill">
+            <div class="preview-tools" role="group" aria-label="Preview zoom">
+              <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+              <output id="zoom-level" aria-label="Preview magnification">Fit</output>
+              <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+              <span class="sep" aria-hidden="true"></span>
+              <button type="button" id="zoom-fit" aria-label="Fit preview to canvas">Fit</button>
+              <button type="button" id="zoom-native" aria-label="Show preview at actual pixels">1:1</button>
+<span class="sep" aria-hidden="true"></span>
+              <button type="button" id="loupe-toggle" aria-pressed="false" aria-label="Magnifier loupe (L)" title="Magnifier loupe (L) · Alt+scroll to change power">
+                <i data-icon="search"></i>
+              </button>
+
+            </div>
+            <div id="comparison" hidden>
+              <span class="sep" aria-hidden="true"></span>
+              <label for="split">Compare</label>
+              <input id="split" aria-label="Before and after split position" type="range" min="0" max="100" value="50">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <aside id="history" class="history" aria-label="Upscale history">
+      <div class="history-head"><h2>History</h2>
+        <button id="select-history" class="btn btn--ghost">Select</button><button type="button" id="history-refresh" class="btn btn--ghost btn--icon" aria-label="Refresh history" title="Refresh"><i data-icon="refresh"></i></button></div>
+      <div id="selection-bar" hidden>
+        <button id="select-all">Select all</button>
+        <button id="export-selected" class="btn btn--accent" disabled>Export ZIP</button>
+      </div>
+      <div id="history-scroll" class="history-scroll">
+        <ul id="history-list"></ul>
+        <div id="history-sentinel" class="history-sentinel" aria-hidden="true"></div>
+        <p id="history-status" class="history-status" role="status"></p>
+      </div>
+    </aside>
+  </main>
+<dialog id="photo-editor" class="photo-editor" aria-labelledby="photo-title">
+    <div class="modal-head">
+      <h2 id="photo-title">Retouch photo</h2>
+      <div class="editor-tools">
+        <button type="button" id="undo-edit" title="Undo (Ctrl+Z)">↶ Undo</button>
+        <button type="button" id="redo-edit" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
+      </div>
+      <div class="editor-tools" id="views">
+        <button data-view="before">Original</button>
+        <button data-view="split" aria-pressed="true">Compare</button>
+        <button data-view="after">Edited</button>
+      </div>
+      <button type="button" id="photo-close" class="btn btn--ghost">Close</button>
+    </div>
+    <div class="photo-body">
+      <div class="editor-rail" aria-label="Editing tools">
+        <button id="mode-edit"><b aria-hidden="true">☷</b>Edit</button>
+        <button id="mode-color"><b aria-hidden="true">◉</b>Colorize</button>
+        <button id="mode-restore"><b aria-hidden="true">◐</b>Restore</button>
+      </div>
+      <div class="photo-display">
+        <div id="photo-frame" class="photo-frame">
+          <div id="photo-stage">
+            <img id="photo-before" alt="Photo before editing" draggable="false">
+            <img id="photo-after" alt="Edited preview" draggable="false" hidden>
+          </div>
+          <div id="photo-divider" role="slider" tabindex="0" aria-label="Before and after divider"
+            aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" hidden>
+            <span><i data-icon="arrows"></i></span>
+          </div>
+          <div id="photo-labels" class="photo-labels" hidden>
+            <span id="photo-before-label">Upscaled</span><span id="photo-after-label">After</span>
+          </div>
+          <div id="photo-progress" class="loading-overlay" hidden>
+            <div class="loading-card">
+              <span class="loading-spinner" aria-hidden="true"></span>
+              <span id="photo-progress-text" role="status"></span>
+            </div>
+          </div>
+        </div>
+        <div class="pill photo-zoom" role="group" aria-label="Photo preview controls">
+          <button type="button" id="photo-zoom-out" aria-label="Zoom out">−</button>
+          <output id="photo-zoom-level" aria-label="Preview magnification">Fit</output>
+          <button type="button" id="photo-zoom-in" aria-label="Zoom in">+</button>
+          <span class="sep" aria-hidden="true"></span>
+          <button type="button" id="photo-zoom-fit" aria-label="Fit photo to canvas">Fit</button>
+          <button type="button" id="photo-zoom-native" aria-label="Actual preview pixels">1:1</button>
+        </div>
+      </div>
+      <div class="photo-panel">
+        <div class="photo-settings">
+          <fieldset id="restore-settings" class="photo-settings" hidden>
+            <legend id="restore-title">Colorize</legend>
+            <div id="photo-restoration-inputs" class="photo-settings"></div>
+          </fieldset>
+          <div id="looks" class="editor-tools">
+            <button data-look="natural">Natural</button><button data-look="soft">Soft</button><button data-look="vivid">Vivid</button>
+          </div>
+          <div class="photo-actions">
+            <h3>Adjustments</h3>
+            <button type="button" id="photo-reset" class="btn btn--ghost">Reset</button>
+          </div>
+          <details open class="edit-group"><summary>Light</summary><div id="photo-sliders" class="photo-settings"></div></details>
+          <details open class="edit-group" id="color-section"><summary>Color</summary><div id="color-sliders" class="photo-settings"></div></details>
+        </div>
+        <div class="photo-footer">
+          <p id="photo-status" role="status"></p>
+          <button type="button" id="photo-save" class="btn btn--accent">Save a copy</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+</body>
+</html>

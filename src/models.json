@@ -1,0 +1,34 @@
+[
+  {
+    "path": "diffusion_models/kandinsky-imagesr-2.0-bf16.safetensors",
+    "size": 7959813424,
+    "sha256": "ec462e8879e464bf53e69414ea883907a5b8a143f8e979dbe63316720fdfc717",
+    "url": "https://huggingface.co/NidAll/Kandinsky-ImageSR-2.0-ComfyUI/resolve/main/kandinsky-imagesr-2.0-bf16.safetensors"
+  },
+  {
+    "path": "vae/ae.safetensors",
+    "size": 335304388,
+    "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38",
+    "url": "https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/main/split_files/vae/ae.safetensors"
+  },
+  {
+    "path": "background_removal/birefnet.safetensors",
+    "size": 444473596,
+    "sha256": "9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154",
+    "url": "https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors"
+  },
+  {
+    "path": "ddcolor_paper_tiny.onnx",
+    "app": true,
+    "size": 121324284,
+    "sha256": "324c626acebe624c3f10fcdf1ca85f3c1ba9e896f1457b2ad5072237e34b5c87",
+    "url": "https://huggingface.co/ipsilondev/ddcolor-onnx/resolve/main/ddcolor_paper_tiny.onnx"
+  },
+  {
+    "path": "face_detection_yunet_2023mar.onnx",
+    "app": true,
+    "size": 232589,
+    "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+    "url": "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx"
+  }
+]

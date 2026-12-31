@@ -1,0 +1,10 @@
+/build/
+/dist/
+/src/Xync Upscale.exe
+__pycache__/
+node_modules/
+/test/scratch/
+/test/*.zip
+/test/*.png
+!/test/input.png
+*.log
