@@ -1,6 +1,7 @@
 /build/
 /dist/
 /src/Xync Upscale.exe
+/src/.runtime/
 __pycache__/
 node_modules/
 /test/scratch/

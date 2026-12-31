@@ -1,11 +1,14 @@
-﻿[Setup]
+﻿#define VersionFile FileOpen("src\version.txt")
+#define Version Trim(FileRead(VersionFile))
+#expr FileClose(VersionFile)
+[Setup]
 ; The ID and mutex keep their original values so setup updates existing 2.0 installations.
 AppId=XyncStudioImage
 AppName=Xync Upscale
-AppVersion=2.0.1
+AppVersion={#Version}
 AppPublisher=dexterR35
 AppPublisherURL=https://github.com/dexterR35/xync-image-upscale
-VersionInfoVersion=2.0.1
+VersionInfoVersion={#Version}
 DefaultDirName={code:InstallFolder}
 DefaultGroupName=Xync Upscale
 UsePreviousGroup=no
@@ -55,7 +58,7 @@ var
   ModelsPage: TInputDirWizardPage;
   SourcePage: TInputOptionWizardPage;
   SystemPage: TOutputMsgWizardPage;
-  Passed, Configured, Paused: Boolean;
+  Passed, Configured, Paused, Started: Boolean;
 
 function OpenProcess(Access: Cardinal; Inherit: Boolean; Pid: Integer): Integer;
 external 'OpenProcess@kernel32.dll stdcall';
@@ -67,6 +70,41 @@ function TerminateProcess(Handle: Integer; Code: Cardinal): Boolean;
 external 'TerminateProcess@kernel32.dll stdcall';
 function CloseHandle(Handle: Integer): Boolean;
 external 'CloseHandle@kernel32.dll stdcall';
+
+{ The app starts setup with /UPDATE=1 and the process IDs of its window and server. }
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+function WaitForExit(Param: String): Boolean;
+var
+  Handle: Integer;
+begin
+  Result := True;
+  Handle := OpenProcess($100000, False, StrToIntDef(ExpandConstant('{param:' + Param + '|0}'), 0));
+  if Handle <> 0 then begin
+    Result := WaitForSingleObject(Handle, 120000) = 0;
+    CloseHandle(Handle);
+  end;
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  if IsUpdate then begin
+    Result := WaitForExit('APPPID') and WaitForExit('WORKERPID');
+    if not Result then
+      SuppressibleMsgBox('Xync Upscale is still running. Close it and update again.', mbError, MB_OK, IDOK);
+  end;
+end;
+
+procedure OpenApp;
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{app}\app\Xync Upscale.exe'), '', ExpandConstant('{app}\app'), SW_SHOWNORMAL, ewNoWait, Code);
+end;
 
 function InstallFolder(Param: String): String;
 begin
@@ -208,6 +246,8 @@ var
   Params, Reason: String;
   Details: AnsiString;
 begin
+  if CurStep = ssInstall then Started := True;
+  if (CurStep = ssDone) and IsUpdate and Configured then OpenApp;
   if CurStep = ssPostInstall then begin
     if SourcePage.SelectedValueIndex = 0 then ModelsPage.Values[0] := '';
     Params := '-B -u "' + ExpandConstant('{app}\app\provision.py') + '" "' + RemoveBackslashUnlessRoot(ModelsPage.Values[0]) + '"';
@@ -221,4 +261,15 @@ begin
       if not Paused then SuppressibleMsgBox(Reason + #13#10#13#10 + 'Run setup again to continue where it stopped.', mbError, MB_OK, IDOK);
     end;
   end;
+end;
+
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+  Folder: String;
+begin
+  { Reopen the current version when an update stops before it changes any file. }
+  Folder := ExpandConstant('{param:DIR|}');
+  if IsUpdate and not Started and (Folder <> '') then
+    Exec(Folder + '\app\Xync Upscale.exe', '', Folder + '\app', SW_SHOWNORMAL, ewNoWait, Code);
 end;

@@ -8,7 +8,7 @@
     UI.confirm(container, {message, confirmLabel, cancelLabel, danger, popover}) -> Promise<boolean>
     UI.historyTile(item, {current, fresh, index, onOpen, onDelete})
     UI.store.get(key, fallback) / UI.store.set(key, value)   -> localStorage under "xync.*"
-    UI.modal({title, wide, onClose}) -> {body, close}
+    UI.modal({title, wide, locked, onClose}) -> {body, close}; locked dialogs stay open
     UI.stat(label, value, sub)       -> headline number tile
 
   In HTML, write <i data-icon="name"></i> and it is replaced with that icon on load.
@@ -149,15 +149,17 @@
   };
 
   // Centered dialog. Closes on Esc, the close button, or a click outside. Returns {body, close}.
-  function modal({title, wide = false, onClose} = {}) {
+  function modal({title, wide = false, locked = false, onClose} = {}) {
     const body = el("div", {class: "modal-body"});
     const close = () => dialog.close();
     const dialog = el("dialog", {
       class: "modal" + (wide ? " modal--wide" : ""), "aria-label": title,
       onClose: () => { dialog.remove(); onClose?.(); },
-      onClick: e => { if (e.target === dialog) close(); },
+      onClick: e => { if (e.target === dialog && !locked) close(); },
+      onCancel: e => { if (locked) e.preventDefault(); },
       onKeydown: e => {
         e.stopPropagation();  // Leave Escape to the dialog, away from workspace shortcuts.
+        if (locked && e.key === "Escape") e.preventDefault();
         if (e.key !== "Tab") return;
         // The analytics chart adds focusable bars after the dialog opens.
         const controls = [...dialog.querySelectorAll("button, a[href], input, select, textarea, [tabindex]")]
@@ -170,7 +172,7 @@
       },
     },
       el("header", {class: "modal-head"}, el("h2", {text: title}),
-        button({icon: "x", variant: "ghost icon", title: "Close", onClick: close})),
+        locked ? null : button({icon: "x", variant: "ghost icon", title: "Close", onClick: close})),
       body);
     document.body.append(dialog);
     dialog.showModal();  // Makes the workspace inert and restores the opener's focus on close.

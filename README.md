@@ -43,16 +43,31 @@ Run `.\Build.ps1` in PowerShell. It downloads the embeddable Python and Inno Set
 
 `src/packages.json` pins every Python package and `src/models.json` pins every model.
 
-The tests use an installed copy with its models. Set `XYNC_APP` if it is not in the default folder. Run `test/photos.py` and `test/serve.py` with the Python in its `runtime` folder. `serve.py` starts a server with temporary data for the interface tests:
+The tests use an installed copy with its models. Set `XYNC_APP` if it is not in the default folder. Run `test/photos.py`, `test/updates.py` and `test/serve.py` with the Python in its `runtime` folder. `serve.py` starts a server with temporary data for the interface tests:
 
 ```powershell
 npm ci --prefix test
 node test/ui.cjs
 node test/run.cjs
 node test/batch.cjs
+node test/updates.cjs
 ```
 
 `node test/models.cjs <url>` tests the model download and needs an installation without models.
+
+## Publish an update
+
+1. Change `src/version.txt`, add the changes to `CHANGELOG.md` and run `.\Build.ps1`.
+2. Create a GitHub release with a matching tag, such as `v2.1.1`, and attach both files from `dist`. The app shows the release's bullet points.
+3. Set the update level with a hidden line in the release description. Without it, the update is optional.
+
+| Line | In the app |
+|---|---|
+| `<!-- update: optional -->` | An update button in the header |
+| `<!-- update: recommended -->` | Also asks once at each start |
+| `<!-- update: required -->` | Must be installed before the app can be used again |
+
+The level also applies to people who skip that version. The app installs only files from this repository whose SHA-256 checksum matches the one GitHub reports.
 
 ## Gallery
 

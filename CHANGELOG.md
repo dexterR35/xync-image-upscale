@@ -1,3 +1,9 @@
+# Xync Upscale v2.1.0
+
+- **Updates inside the app.** Xync tells you about new versions and what changed. One button downloads, checks and installs the update, then reopens the app.
+- **Optional, recommended and required updates.** Only important fixes interrupt you, and never while images are being processed.
+- **Version number** next to the logo. Select it to check for updates.
+
 # Xync Upscale v2.0.1
 
 - **New logo** in the window, taskbar, shortcuts and installer.

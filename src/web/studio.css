@@ -115,3 +115,12 @@
 .model-track span { display:block; height:100%; width:0; background:var(--purple); transition:width .4s }
 .model-actions .btn { min-height:42px; padding:0 22px; font-size:14px }
 #startup > .btn { margin-top:18px; justify-self:center }
+.version { padding:3px 7px; border:1px solid var(--line-soft); border-radius:var(--radius); background:none; color:var(--ink-3); font:inherit; font-size:11px; cursor:pointer }
+.version:hover { color:var(--ink) }
+.version:empty { display:none }
+.update-notes { display:grid; gap:14px }
+.update-notes h3 { margin:0 0 8px }
+.update-notes ul { margin:0; padding-left:18px; display:grid; gap:7px; color:var(--ink-2); font-size:13.5px; line-height:1.5 }
+.update-actions { display:flex; justify-content:flex-end; gap:10px }
+.update-level { justify-self:start; padding:3px 8px; border-radius:var(--radius); background:rgba(255,255,255,.07); font-size:12px; color:var(--ink-2) }
+.update-level.required { background:rgba(255,120,125,.16); color:#ffb4b6 }

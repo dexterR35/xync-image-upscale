@@ -16,6 +16,7 @@ class Studio : Form {
     readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill };
     Process worker;
     string url;
+    bool updating;
 
     [STAThread]
     static void Main(string[] args) {
@@ -91,6 +92,9 @@ class Studio : Form {
             browser.CoreWebView2.NavigationStarting += (o, e) => {
                 if (!e.Uri.StartsWith(url + "/", StringComparison.Ordinal)) e.Cancel = true;
             };
+            browser.CoreWebView2.WebMessageReceived += (o, e) => {
+                if (e.Source.StartsWith(url + "/", StringComparison.Ordinal)) Update(e.TryGetWebMessageAsString());
+            };
             browser.CoreWebView2.DownloadStarting += (o, e) => {
                 using (var dialog = new SaveFileDialog { FileName = Path.GetFileName(e.ResultFilePath) }) {
                     if (dialog.ShowDialog(this) == DialogResult.OK) e.ResultFilePath = dialog.FileName;
@@ -116,8 +120,23 @@ class Studio : Form {
         }
     }
 
+    // The server has verified the installer. It waits for this window and the server to exit, then reopens Xync.
+    void Update(string message) {
+        var match = Regex.Match(message ?? "", @"^update (\d+\.\d+\.\d+)$");
+        if (!match.Success || updating) return;
+        string setup = Path.Combine(root, ".runtime", "update", "Xync-Upscale-Setup-" + match.Groups[1].Value + ".exe");
+        try {
+            Process.Start(new ProcessStartInfo(setup, "/SILENT /NORESTART /UPDATE=1 /DIR=\"" + Path.GetFullPath(Path.Combine(root, "..")) +
+                "\" /APPPID=" + Process.GetCurrentProcess().Id + " /WORKERPID=" + worker.Id) { UseShellExecute = false }).Dispose();
+            updating = true;
+            Close();
+        } catch (Exception error) {
+            MessageBox.Show(this, "The update could not start. " + error.Message, Text);
+        }
+    }
+
     void ConfirmClose(object sender, FormClosingEventArgs args) {
-        if (args.CloseReason != CloseReason.UserClosing) return;
+        if (updating || args.CloseReason != CloseReason.UserClosing) return;
         int active = ActiveJobs();
         if (active == 0) return;
         string jobs = active == 1 ? "1 image is" : active + " images are";

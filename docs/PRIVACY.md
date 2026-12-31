@@ -5,7 +5,7 @@ Xync processes images on your computer. The workspace communicates with local se
 ## Connections
 
 - Setup and model installation contact the selected download providers, including [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement), [Hugging Face](https://huggingface.co/privacy), [Python package indexes](https://policies.python.org/privacy-policy/), [Microsoft](https://privacy.microsoft.com/privacystatement) and [NVIDIA](https://www.nvidia.com/en-us/about-nvidia/privacy-policy/). These providers and their delivery networks receive normal request information such as your IP address, requested file and client identifier. WebView2, the operating system and GPU software may also use their own network services under their own privacy settings.
-- Xync Upscale 2.0 does not check for updates.
+- When it starts and every six hours, Xync Upscale asks GitHub for the list of published versions. It sends no images, settings or usage data. An update is downloaded from GitHub only when you choose it.
 
 ## Local data
 

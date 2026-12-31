@@ -24,6 +24,7 @@ import photo_edits
 import previews
 from image_exports import Exports, export_sizes
 from modelhub import ModelHub
+from updates import Updates
 from provision import MODELS
 from checks import check_runtime
 
@@ -87,10 +88,14 @@ async def secure_response(request, response):
         response.headers["Cache-Control"] = "no-cache"
 
 
+def active_jobs(state):
+    return sum(item.active for item in state.get("image_queue", {}).values())
+
+
 async def status(request):
     state = request.app[STATE]
     # The desktop window asks before closing while images are queued or running.
-    active = sum(item.active for item in state.get("image_queue", {}).values())
+    active = active_jobs(state)
 
     def reply(**data):
         return web.json_response({**data, "active": active})
@@ -1135,6 +1140,40 @@ async def models_pause(request):
     return await models_status(request)
 
 
+UPDATES = Updates()
+
+
+async def updates_status(request):
+    data = await asyncio.to_thread(UPDATES.status)
+    return web.json_response({**data, "active": active_jobs(request.app[STATE])})
+
+
+async def updates_check(request):
+    await asyncio.to_thread(UPDATES.check)
+    return await updates_status(request)
+
+
+async def updates_download(request):
+    if UPDATES.hub:
+        await asyncio.to_thread(UPDATES.hub.start)
+    return await updates_status(request)
+
+
+async def updates_pause(request):
+    if UPDATES.hub:
+        await asyncio.to_thread(UPDATES.hub.pause)
+    return await updates_status(request)
+
+
+async def updates_install(request):
+    if active_jobs(request.app[STATE]):
+        raise web.HTTPConflict(text="Wait for your images to finish, then update.")
+    version = await asyncio.to_thread(UPDATES.verified)
+    if version is None:
+        raise web.HTTPConflict(text="The update file is damaged or missing. Download it again.")
+    return web.json_response({"version": version})
+
+
 async def index(request):
     return web.Response(text=(ROOT / "web/index.html").read_text(encoding="utf-8"),
                         content_type="text/html")
@@ -1162,6 +1201,9 @@ def create_app():
                     web.post("/shutdown", shutdown),
                     web.get("/models", models_status), web.post("/models/download", models_download),
                     web.post("/models/pause", models_pause),
+                    web.get("/updates", updates_status), web.post("/updates/check", updates_check),
+                    web.post("/updates/download", updates_download), web.post("/updates/pause", updates_pause),
+                    web.post("/updates/install", updates_install),
                     web.get("/analytics", analytics),
                     web.static("/assets", ROOT / "web")])
     return app
@@ -1178,10 +1220,12 @@ async def run():
     uploads = [path for path in INPUT.iterdir() if INPUT_NAME.fullmatch(path.name) or MASK_NAME.fullmatch(path.name)]
     runner = web.AppRunner(app)
     await runner.setup()
+    watcher = asyncio.get_running_loop().create_future()
     try:
         await web.TCPSite(runner, "127.0.0.1", PORT).start()
         cleanup = asyncio.create_task(asyncio.to_thread(remove_leftovers, uploads))
         state["tasks"].add(cleanup)
+        watcher = asyncio.create_task(UPDATES.watch())
         await probe_gpu(state)
         if os.environ.get("XYNC_PARENT"):
             import psutil
@@ -1192,6 +1236,7 @@ async def run():
             await state["stop"].wait()
     finally:
         state["stop"].set()
+        watcher.cancel()
         await runner.cleanup()
         await asyncio.gather(*state["tasks"], return_exceptions=True)
 
